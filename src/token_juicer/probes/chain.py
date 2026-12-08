@@ -12,17 +12,23 @@ from token_juicer.probes.native_cli import probe_agy_cli, probe_codex_rpc
 
 
 class ProbeChain:
-    """Fetches real quota telemetry via L1 (native CLI/RPC) -> L2 (local SQLite ledger)."""
+    """Fetches real quota telemetry via L1 (native CLI/RPC or ProviderRegistry) -> L2 (local SQLite ledger)."""
 
     def __init__(
         self,
-        codex_rpc_fn: Callable[[datetime], Optional[ProbeReading]] = probe_codex_rpc,
-        agy_cli_fn: Callable[[datetime], list[ProbeReading]] = probe_agy_cli,
+        codex_rpc_fn: Optional[Callable[[datetime], Optional[ProbeReading]]] = None,
+        agy_cli_fn: Optional[Callable[[datetime], list[ProbeReading]]] = None,
+        registry=None,
     ) -> None:
-        self._codex_rpc_fn = codex_rpc_fn
-        self._agy_cli_fn = agy_cli_fn
+        self._custom_fns = codex_rpc_fn is not None or agy_cli_fn is not None
+        self._codex_rpc_fn = codex_rpc_fn or probe_codex_rpc
+        self._agy_cli_fn = agy_cli_fn or probe_agy_cli
+        self._registry = registry
 
     def collect(self, now: datetime) -> list[ProbeReading]:
+        if not self._custom_fns and self._registry is not None:
+            return self._registry.collect_probes(now)
+
         readings_by_pool: dict[PoolId, ProbeReading] = {}
 
         # L1: Native CLI / JSON-RPC probes for all 5h x 7d pools

@@ -190,6 +190,26 @@ def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> 
 
         return {"alive": sidecar_alive()}
 
+    @app.get("/api/providers")
+    def list_providers() -> dict:
+        from token_juicer.platform import get_platform
+
+        items = []
+        for plugin in engine.registry.list_providers():
+            specs = [s.model_dump(mode="json") for s in plugin.pool_specs(cfg)]
+            items.append(
+                {
+                    "provider_id": plugin.provider_id,
+                    "display_name": plugin.display_name,
+                    "capabilities": sorted(plugin.capabilities),
+                    "pools": specs,
+                }
+            )
+        return {
+            "platform": get_platform().name,
+            "providers": items,
+        }
+
     @app.get("/api/watches")
     def list_watches() -> dict:
         items = engine.db.list_watches(limit=50)

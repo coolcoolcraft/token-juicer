@@ -32,6 +32,7 @@ from token_juicer.models import (
 )
 from token_juicer.platform import get_platform
 from token_juicer.probes import ProbeChain
+from token_juicer.providers import ProviderRegistry, default_registry
 from token_juicer.recipes import enqueue_recipe
 from token_juicer.sandbox import HarvestResult, WorktreeSandbox
 from token_juicer.scheduler import HumanActivityMonitor, evaluate_pool
@@ -48,35 +49,21 @@ class JuicerEngine:
         drivers: Optional[dict[PoolId, BaseDriver]] = None,
         probe_chain: Optional[ProbeChain] = None,
         human_monitor: Optional[HumanActivityMonitor] = None,
+        registry: Optional[ProviderRegistry] = None,
     ) -> None:
         self.config = config
         self.config.ensure_dirs()
         self.db = db or JuicerDB(config.db_path)
         self.dry_run = dry_run
-        self.probe_chain = probe_chain or ProbeChain()
+        self.registry = registry or default_registry()
+        self.probe_chain = probe_chain or ProbeChain(registry=self.registry)
         self.human_monitor = human_monitor or HumanActivityMonitor(
             idle_threshold_seconds=config.human_idle_threshold_seconds
         )
         if drivers is not None:
             self.drivers = drivers
-        elif dry_run:
-            self.drivers = {
-                PoolId.CODEX_5H: MockDriver(PoolId.CODEX_5H),
-                PoolId.ANTIGRAVITY_GEMINI: MockDriver(PoolId.ANTIGRAVITY_GEMINI),
-                PoolId.ANTIGRAVITY_3P: MockDriver(PoolId.ANTIGRAVITY_3P),
-            }
         else:
-            self.drivers = {
-                PoolId.CODEX_5H: CodexCLIDriver(),
-                PoolId.ANTIGRAVITY_GEMINI: AntigravityAPIDriver(
-                    PoolId.ANTIGRAVITY_GEMINI,
-                    default_model=config.antigravity_gemini_model,
-                ),
-                PoolId.ANTIGRAVITY_3P: AntigravityAPIDriver(
-                    PoolId.ANTIGRAVITY_3P,
-                    default_model=config.antigravity_3p_model,
-                ),
-            }
+            self.drivers = self.registry.build_drivers(config, dry_run=dry_run)
 
     def available_pools(self) -> set[PoolId]:
         return {pid for pid, drv in self.drivers.items() if drv.is_available()[0]}
