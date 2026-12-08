@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from token_juicer.platform import get_platform
+
 
 @dataclass
 class SSHHostConfig:
@@ -77,9 +79,7 @@ def discover_antigravity_ssh_hosts(
     app_storage_path: Optional[Path] = None,
 ) -> list[SSHHostConfig]:
     """Read `ssh.recentHosts` / `ssh.recentConnections` from Antigravity `app_storage.json`."""
-    target = app_storage_path or (
-        Path.home() / "Library" / "Application Support" / "Antigravity" / "app_storage.json"
-    )
+    target = app_storage_path or get_platform().antigravity_app_storage_path()
     if not target.is_file():
         return []
     try:

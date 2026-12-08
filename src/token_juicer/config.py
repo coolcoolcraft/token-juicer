@@ -57,6 +57,49 @@ class JuicerConfig(BaseModel):
         for d in (self.home_dir, self.inbox_dir, self.harvest_dir, self.reports_dir):
             d.mkdir(parents=True, exist_ok=True)
 
+    def pool_specs(self) -> dict:
+        """Return declarative PoolSpec mapping for all configured pools."""
+        from token_juicer.models import PoolId, PoolSpec
+
+        return {
+            PoolId.CODEX_5H: PoolSpec(
+                pool_id=PoolId.CODEX_5H,
+                provider="codex",
+                display_name="Codex 5h×7d 池 (ChatGPT Plus)",
+                window_type="5h",
+                window_capacity_units=100.0,
+                weekly_capacity_units=700.0,
+                default_model=None,
+                light_model=None,
+                supports_light_throttle=False,
+            ),
+            PoolId.ANTIGRAVITY_GEMINI: PoolSpec(
+                pool_id=PoolId.ANTIGRAVITY_GEMINI,
+                provider="antigravity",
+                display_name="Antigravity Gemini 5h×7d 池 (Google AI Pro)",
+                window_type="5h",
+                window_capacity_units=100.0,
+                weekly_capacity_units=700.0,
+                default_model=self.antigravity_gemini_model,
+                light_model=self.antigravity_gemini_light_model,
+                supports_light_throttle=True,
+            ),
+            PoolId.ANTIGRAVITY_3P: PoolSpec(
+                pool_id=PoolId.ANTIGRAVITY_3P,
+                provider="antigravity",
+                display_name="Antigravity Claude/GPT 5h×7d 池 (Google AI Pro)",
+                window_type="5h",
+                window_capacity_units=100.0,
+                weekly_capacity_units=700.0,
+                default_model=self.antigravity_3p_model,
+                light_model=self.antigravity_3p_light_model,
+                supports_light_throttle=True,
+            ),
+        }
+
+    def get_pool_spec(self, pool_id):
+        return self.pool_specs()[pool_id]
+
     @classmethod
     def load(cls, home_dir: Path | None = None) -> "JuicerConfig":
         base = home_dir.expanduser().resolve() if home_dir else default_home_dir()

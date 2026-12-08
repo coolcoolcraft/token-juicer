@@ -449,50 +449,44 @@ def sidecar_status() -> None:
     console.print("在线" if sidecar_alive() else "离线（未启用或未安装）")
 
 
+@app.command("service-config")
+def service_config(
+    write: bool = typer.Option(False, "--write", help="写入当前系统对应的后台定时任务配置文件"),
+    platform_override: Optional[str] = typer.Option(
+        None, "--platform", help="指定目标平台 (darwin | win32 | linux)，默认当前系统"
+    ),
+    interval: int = typer.Option(120, "--interval", help="巡检间隔秒数（默认 120s）"),
+) -> None:
+    """生成当前系统（macOS / Windows / Linux）对应的后台定时巡检配置。"""
+    from token_juicer.platform import get_platform
+
+    plat = get_platform(platform_override)
+    uv_bin = shutil.which("uv") or ("uv.exe" if plat.name == "win32" else str(Path.home() / ".local" / "bin" / "uv"))
+    project_dir = Path(__file__).resolve().parents[2]
+    text, target, hint = plat.render_service_config(project_dir, uv_bin, interval_seconds=interval)
+
+    if write:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        console.print(f"[green]已写入 ({plat.name})[/green] {target}")
+        console.print(f"启用命令：`{hint}`")
+    else:
+        console.print(text)
+        console.print(f"[dim]建议路径：{target} · 启用命令：{hint}[/dim]")
+
+
 @app.command("launchd-plist")
 def launchd_plist(
     write: bool = typer.Option(False, "--write", help="写入 ~/Library/LaunchAgents/com.tokenjuicer.agent.plist"),
     load: bool = typer.Option(False, "--load", help="写入后立即通过 launchctl 加载生效"),
 ) -> None:
     """输出（或写入并加载）macOS launchd 定时任务配置（每 2 分钟检查一次调度与续跑）。"""
+    from token_juicer.platform.darwin import DarwinPlatform
+
     uv_bin = shutil.which("uv") or str(Path.home() / ".local" / "bin" / "uv")
-    project_dir = str(Path(__file__).resolve().parents[2])
-    home_dir = str(Path.home())
-    env_path = f"/opt/homebrew/bin:/usr/local/bin:{home_dir}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.tokenjuicer.agent</string>
-  <key>WorkingDirectory</key>
-  <string>{project_dir}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>{env_path}</string>
-    <key>HOME</key>
-    <string>{home_dir}</string>
-  </dict>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{uv_bin}</string>
-    <string>run</string>
-    <string>juicer</string>
-    <string>tick</string>
-    <string>--respect-human</string>
-  </array>
-  <key>StartInterval</key>
-  <integer>120</integer>
-  <key>StandardOutPath</key>
-  <string>/tmp/tokenjuicer.out.log</string>
-  <key>StandardErrorPath</key>
-  <string>/tmp/tokenjuicer.err.log</string>
-</dict>
-</plist>
-"""
+    project_dir = Path(__file__).resolve().parents[2]
+    plist, target, hint = DarwinPlatform().render_service_config(project_dir, uv_bin, interval_seconds=120)
     if write or load:
-        target = Path.home() / "Library" / "LaunchAgents" / "com.tokenjuicer.agent.plist"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(plist, encoding="utf-8")
         console.print(f"[green]已写入[/green] {target}")
@@ -504,7 +498,7 @@ def launchd_plist(
             else:
                 console.print(f"[yellow]launchctl load 返回 {res.returncode}[/yellow]: {res.stderr.strip()}")
         else:
-            console.print(f"加载命令：`launchctl load -w {target}`")
+            console.print(f"加载命令：`{hint}`")
     else:
         console.print(plist)
 

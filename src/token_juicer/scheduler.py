@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
-import sys
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -12,35 +10,20 @@ from token_juicer.config import JuicerConfig
 from token_juicer.models import (
     PoolDecision,
     PoolEvaluation,
-    PoolId,
     PoolState,
     WeeklyPaceMode,
 )
+from token_juicer.platform import get_platform
 
 
 class HumanActivityMonitor:
-    """Detects whether the human is actively using macOS keyboard/mouse."""
+    """Detects whether the human is actively using keyboard/mouse via PlatformAdapter."""
 
     def __init__(self, idle_threshold_seconds: int = 180) -> None:
         self.idle_threshold_seconds = idle_threshold_seconds
 
     def get_idle_seconds(self) -> Optional[float]:
-        if sys.platform != "darwin":
-            return None
-        try:
-            proc = subprocess.run(
-                ["ioreg", "-c", "IOHIDSystem"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
-            match = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', proc.stdout)
-            if not match:
-                return None
-            return int(match.group(1)) / 1_000_000_000.0
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            return None
+        return get_platform().get_idle_seconds()
 
     def is_human_active(self) -> bool:
         idle = self.get_idle_seconds()
@@ -207,22 +190,13 @@ def _is_in_primer_window(config: JuicerConfig, now: datetime) -> bool:
     return start <= now <= end
 
 
-def _select_antigravity_tier(
+def _select_pool_tier(
     pool: PoolState, config: JuicerConfig, weekly_pace: WeeklyPaceMode
 ) -> Optional[str]:
-    if pool.pool_id == PoolId.ANTIGRAVITY_GEMINI:
-        return (
-            config.antigravity_gemini_light_model
-            if weekly_pace == WeeklyPaceMode.THROTTLE_LIGHT
-            else config.antigravity_gemini_model
-        )
-    if pool.pool_id == PoolId.ANTIGRAVITY_3P:
-        return (
-            config.antigravity_3p_light_model
-            if weekly_pace == WeeklyPaceMode.THROTTLE_LIGHT
-            else config.antigravity_3p_model
-        )
-    return None
+    spec = config.get_pool_spec(pool.pool_id)
+    if weekly_pace == WeeklyPaceMode.THROTTLE_LIGHT and spec.light_model:
+        return spec.light_model
+    return spec.default_model
 
 
 def evaluate_pool(
@@ -261,7 +235,8 @@ def evaluate_pool(
     )
 
     weekly_pace = evaluate_weekly_pace(pool, config, now)
-    rec_tier = _select_antigravity_tier(pool, config, weekly_pace)
+    spec = config.get_pool_spec(pool.pool_id)
+    rec_tier = _select_pool_tier(pool, config, weekly_pace)
 
     # Weekly Exhaustion Clamping: if 7d weekly pool is exhausted (<= 0%),
     # clamp 5h availability to 0% even if the 5h slot reports 99%-100% remaining.
@@ -389,7 +364,7 @@ def evaluate_pool(
         )
 
     if weekly_pace == WeeklyPaceMode.THROTTLE_LIGHT:
-        if pool.pool_id in (PoolId.ANTIGRAVITY_GEMINI, PoolId.ANTIGRAVITY_3P):
+        if spec.supports_light_throttle:
             return PoolEvaluation(
                 pool_id=pool.pool_id,
                 decision=PoolDecision.NIGHT_RUN if not is_work_hours else PoolDecision.IDLE_FILL,

@@ -16,6 +16,7 @@ from typing import Optional
 from token_juicer.discovery import describe_codex_binary, find_codex_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
+from token_juicer.platform import get_platform
 from token_juicer.scheduler import parse_rate_limit_reset
 from token_juicer.ssh_remote import SSHHostConfig, build_ssh_cmd, find_codex_ssh_host
 
@@ -42,17 +43,7 @@ def codex_home() -> Path:
 
 def codex_desktop_running() -> bool:
     """True when the ChatGPT/Codex desktop app (which consumes `codex queue`) is running."""
-    try:
-        res = subprocess.run(
-            ["pgrep", "-f", "ChatGPT.app/Contents/MacOS/ChatGPT"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return res.returncode == 0 and bool(res.stdout.strip())
+    return get_platform().codex_desktop_running()
 
 
 def parse_queued_message_id(text: str) -> Optional[str]:

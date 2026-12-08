@@ -30,6 +30,7 @@ from token_juicer.models import (
     TaskStatus,
     WatchStatus,
 )
+from token_juicer.platform import get_platform
 from token_juicer.probes import ProbeChain
 from token_juicer.recipes import enqueue_recipe
 from token_juicer.sandbox import HarvestResult, WorktreeSandbox
@@ -123,11 +124,7 @@ class JuicerEngine:
                     {"pool_id": pid.value, "ok": False, "output": "", "reason": avail_msg}
                 )
                 continue
-            primer_tier: Optional[str] = None
-            if pid == PoolId.ANTIGRAVITY_GEMINI:
-                primer_tier = self.config.antigravity_gemini_light_model
-            elif pid == PoolId.ANTIGRAVITY_3P:
-                primer_tier = self.config.antigravity_3p_light_model
+            primer_tier = self.config.get_pool_spec(pid).light_model
             res = driver.execute(
                 "PRIMER_PING: Reply with PONG only.",
                 timeout=60,
@@ -224,24 +221,13 @@ class JuicerEngine:
 
         return actions
 
-    def _notify_macos(self, title: str, message: str) -> None:
+    def _notify(self, title: str, message: str) -> None:
         if self.dry_run:
             return
-        safe_title = title.replace('"', "'")[:80]
-        safe_msg = message.replace('"', "'")[:180]
-        try:
-            subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    f'display notification "{safe_msg}" with title "{safe_title}"',
-                ],
-                capture_output=True,
-                timeout=3,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        get_platform().notify(title, message)
+
+    def _notify_macos(self, title: str, message: str) -> None:
+        self._notify(title, message)
 
     def create_session_watch(
         self,
@@ -544,10 +530,9 @@ class JuicerEngine:
 
             model_tier = task.model_tier or ev.recommended_model_tier
             if ev.allow_light_only:
-                if ev.pool_id == PoolId.ANTIGRAVITY_GEMINI:
-                    model_tier = self.config.antigravity_gemini_light_model
-                elif ev.pool_id == PoolId.ANTIGRAVITY_3P:
-                    model_tier = self.config.antigravity_3p_light_model
+                light_model = self.config.get_pool_spec(ev.pool_id).light_model
+                if light_model:
+                    model_tier = light_model
 
             res = driver.execute(
                 prompt=task.prompt,

@@ -15,6 +15,20 @@ class PoolId(str, Enum):
     ANTIGRAVITY_3P = "antigravity_3p"
 
 
+class PoolSpec(BaseModel):
+    """Declarative specification for a quota pool (decouples scheduler from hardcoded provider names)."""
+
+    pool_id: PoolId
+    provider: str
+    display_name: str
+    window_type: str = "5h"  # "5h" | "daily" | "monthly"
+    window_capacity_units: float = 100.0
+    weekly_capacity_units: Optional[float] = 700.0
+    default_model: Optional[str] = None
+    light_model: Optional[str] = None
+    supports_light_throttle: bool = False
+
+
 class RecipeType(str, Enum):
     CROSS_REVIEW = "cross_review"
     DUAL_PROTOTYPE = "dual_prototype"
