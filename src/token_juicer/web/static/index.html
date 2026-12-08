@@ -438,9 +438,8 @@
         return;
       }
       const modeLabel = p => {
-        if (p === "codex") return "原会话续跑（锁冲突自动 fork）";
-        if (p === "agy_cli") return "原会话接续";
-        return "提取上下文接续";
+        if (p === "agy_cli") return "CLI 原会话接续";
+        return "桌面原会话直连";
       };
       const rowsHtml = cachedSessions.map((s, idx) => {
         const isSel = s.session_id === selectedSessionId;

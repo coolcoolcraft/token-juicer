@@ -26,12 +26,24 @@ echo "🔨 Compiling TokenJuicerBar (Objective-C / AppKit)..."
 clang -O2 -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
   -mmacosx-version-min=13.0 \
   -framework Cocoa \
+  -framework ApplicationServices \
   -lsqlite3 \
   "$MACOS_DIR/Sources/TokenJuicerBar/"*.m \
   -o "$APP_OUT/Contents/MacOS/TokenJuicerBar"
 
 cp "$MACOS_DIR/Info.plist" "$APP_OUT/Contents/Info.plist"
-codesign --force --deep --sign - "$APP_OUT" >/dev/null 2>&1
+
+SIGN_ID="${TJ_CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+  if security find-identity -p codesigning | grep -q '"TokenJuicer Local Signer"'; then
+    SIGN_ID="TokenJuicer Local Signer"
+  else
+    SIGN_ID="-"
+  fi
+fi
+
+echo "🔏 Signing with identity: $SIGN_ID"
+codesign --force --deep --sign "$SIGN_ID" "$APP_OUT" >/dev/null 2>&1
 
 echo "✅ Built: $APP_OUT"
 
@@ -39,7 +51,7 @@ TARGET_APP="$APP_OUT"
 if [ "$DO_INSTALL" = true ]; then
   rm -rf "$INSTALL_APP"
   cp -R "$APP_OUT" "$INSTALL_APP"
-  codesign --force --deep --sign - "$INSTALL_APP" >/dev/null 2>&1
+  codesign --force --deep --sign "$SIGN_ID" "$INSTALL_APP" >/dev/null 2>&1
   TARGET_APP="$INSTALL_APP"
   echo "📦 Installed: $INSTALL_APP"
 fi

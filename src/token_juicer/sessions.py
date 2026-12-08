@@ -6,6 +6,7 @@ import json
 import os
 import re
 import select
+import sqlite3
 import subprocess
 import time
 from datetime import datetime
@@ -369,10 +370,68 @@ def extract_antigravity_transcript_context(
     return snippet[-max_chars:]
 
 
+def list_antigravity_summaries_sessions(
+    db_path: Optional[Path] = None, limit: int = 500
+) -> list[ExternalSession]:
+    """Read exact top-level Antigravity Desktop conversations from conversation_summaries.db."""
+    target = db_path or (Path.home() / ".gemini" / "antigravity" / "conversation_summaries.db")
+    if not target.is_file():
+        return []
+    tz = datetime.now().astimezone().tzinfo
+    sessions: list[ExternalSession] = []
+    try:
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2.0)
+        try:
+            rows = conn.execute(
+                """
+                SELECT conversation_id, title, workspace_uris, last_modified_time
+                FROM conversation_summaries
+                WHERE COALESCE(parent_conversation_id, '') = ''
+                  AND TRIM(COALESCE(title, '')) != ''
+                ORDER BY last_modified_time DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+
+    for cid, raw_title, raw_uris, raw_mtime in rows:
+        title = str(raw_title or cid).strip()
+        if len(title) > 80:
+            title = title[:77] + "..."
+        cwd: Optional[str] = None
+        if raw_uris:
+            try:
+                uris = json.loads(raw_uris)
+                if isinstance(uris, list) and uris:
+                    first = str(uris[0])
+                    cwd = first[7:] if first.startswith("file://") else first
+            except json.JSONDecodeError:
+                pass
+        updated = parse_reset_hint(str(raw_mtime or ""), datetime.now().astimezone())
+        if updated is not None and tz is not None:
+            updated = updated.astimezone(tz)
+        sessions.append(
+            ExternalSession(
+                provider="antigravity_desktop",
+                pool_id=PoolId.ANTIGRAVITY_GEMINI,
+                session_id=str(cid),
+                title=title,
+                cwd=cwd,
+                updated_at=updated,
+                originator="Antigravity Desktop",
+            )
+        )
+    return sessions
+
+
 def list_antigravity_desktop_sessions(
     limit: int = 20, timeout: int = 5
 ) -> list[ExternalSession]:
-    """List recent Antigravity Desktop conversations via local ConversationService or brain fallback."""
+    """List recent Antigravity Desktop conversations via local ConversationService, summaries DB, or brain."""
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
     if addr and csrf:
@@ -395,6 +454,9 @@ def list_antigravity_desktop_sessions(
                     return items
         except (httpx.HTTPError, ValueError):
             pass
+    summaries = list_antigravity_summaries_sessions(limit=limit)
+    if summaries:
+        return summaries
     return list_antigravity_brain_sessions(limit=limit)
 
 
@@ -436,16 +498,27 @@ def list_antigravity_sessions_page(
         except (httpx.HTTPError, ValueError):
             pass
 
-    all_brain = list_antigravity_brain_sessions(limit=500)
+    all_desktop = list_antigravity_summaries_sessions(limit=500)
+    if not all_desktop:
+        all_desktop = list_antigravity_brain_sessions(limit=500)
+    else:
+        seen_ids = {s.session_id for s in all_desktop}
+        for b in list_antigravity_brain_sessions(limit=500):
+            if b.session_id not in seen_ids:
+                all_desktop.append(b)
     if cursor is None:
         cli_items = list_agy_cli_sessions(limit=limit)
-        seen = {s.session_id for s in all_brain}
+        seen = {s.session_id for s in all_desktop}
         for c in cli_items:
             if c.session_id not in seen:
-                all_brain.append(c)
+                all_desktop.append(c)
+    all_desktop.sort(
+        key=lambda s: s.updated_at.timestamp() if s.updated_at else 0.0,
+        reverse=True,
+    )
     offset = int(cursor) if (cursor and cursor.isdigit()) else 0
-    page = all_brain[offset : offset + limit]
-    next_cur = str(offset + limit) if (offset + limit) < len(all_brain) else None
+    page = all_desktop[offset : offset + limit]
+    next_cur = str(offset + limit) if (offset + limit) < len(all_desktop) else None
     return page, next_cur
 
 

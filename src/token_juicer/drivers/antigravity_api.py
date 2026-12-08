@@ -12,6 +12,7 @@ from typing import Optional
 
 import httpx
 
+from token_juicer.ax_bridge import send_desktop_resume
 from token_juicer.discovery import find_agy_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
@@ -282,6 +283,7 @@ class AntigravityAPIDriver(BaseDriver):
         timeout: int = 900,
         model_tier: Optional[str] = None,
         provider: Optional[str] = None,
+        session_title: Optional[str] = None,
     ) -> DriverResult:
         tier = model_tier or self.default_model
         agy_bin = find_agy_binary()
@@ -298,6 +300,39 @@ class AntigravityAPIDriver(BaseDriver):
                 "json",
             ]
             return self._run_agy_json(cmd, cwd, timeout, tier)
+
+        if provider in (None, "antigravity_desktop") and session_title:
+            ax = send_desktop_resume("antigravity_desktop", session_title=session_title, prompt=prompt)
+            if ax.ok:
+                win_label = ax.window_title or session_title
+                return DriverResult(
+                    ok=True,
+                    output=f"已直接向 Antigravity 桌面端原会话「{win_label}」发送续跑指令（{ax.mode}），请在桌面端查看实时生成进度。",
+                    driver_name="antigravity_desktop_ax",
+                    model_used="desktop",
+                    estimated_units=6.0,
+                    exit_code=0,
+                    resume_note=f"桌面端原会话直连发送完成（{win_label}）",
+                )
+            if ax.busy:
+                return DriverResult(
+                    ok=False,
+                    output="",
+                    driver_name="antigravity_desktop_ax",
+                    model_used="desktop",
+                    exit_code=1,
+                    busy=True,
+                    raw_stderr=ax.error,
+                )
+            if ax.permission_denied:
+                return DriverResult(
+                    ok=False,
+                    output="",
+                    driver_name="antigravity_desktop_ax",
+                    model_used="desktop",
+                    exit_code=1,
+                    raw_stderr=ax.error,
+                )
 
         context_excerpt = extract_antigravity_transcript_context(session_id)
         if context_excerpt:

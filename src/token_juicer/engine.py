@@ -390,6 +390,7 @@ class JuicerEngine:
                 timeout=self.config.max_task_timeout_seconds,
                 model_tier=watch.model_override,
                 provider=watch.provider,
+                session_title=watch.session_title,
             )
 
             if res.resumed_session_id:
@@ -475,6 +476,21 @@ class JuicerEngine:
                         "watch_id": watch.watch_id,
                         "pool_id": watch.pool_id.value,
                         "action": "watch_completed",
+                    }
+                )
+            elif res.busy:
+                retry_at = ts + timedelta(seconds=90)
+                watch.status = WatchStatus.WAITING_RESET
+                watch.wait_until = retry_at
+                watch.last_error = res.raw_stderr or "目标桌面会话正在生成中，稍后自动重试"
+                watch.updated_at = ts
+                self.db.update_watch(watch)
+                actions.append(
+                    {
+                        "watch_id": watch.watch_id,
+                        "pool_id": watch.pool_id.value,
+                        "action": "waiting_desktop_idle",
+                        "wait_until": retry_at.isoformat(),
                     }
                 )
             else:

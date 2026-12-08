@@ -101,6 +101,7 @@ class MockDriver(BaseDriver):
         timeout: int = 900,
         model_tier: Optional[str] = None,
         provider: Optional[str] = None,
+        session_title: Optional[str] = None,
     ) -> DriverResult:
         if self.simulate_rate_limit_text:
             reset_at = parse_rate_limit_reset(

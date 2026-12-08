@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from token_juicer.ax_bridge import send_desktop_resume
 from token_juicer.discovery import describe_codex_binary, find_codex_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
@@ -175,7 +176,42 @@ class CodexCLIDriver(BaseDriver):
         timeout: int = 900,
         model_tier: Optional[str] = None,
         provider: Optional[str] = None,
+        session_title: Optional[str] = None,
     ) -> DriverResult:
+        if provider in (None, "codex") and session_title:
+            ax = send_desktop_resume("codex", session_title=session_title, prompt=prompt)
+            if ax.ok:
+                win_label = ax.window_title or session_title
+                return DriverResult(
+                    ok=True,
+                    output=f"已直接向 Codex 桌面端原会话「{win_label}」发送续跑指令（{ax.mode}），请在桌面端查看实时生成进度。",
+                    driver_name="codex_desktop_ax",
+                    model_used="desktop",
+                    estimated_units=8.0,
+                    exit_code=0,
+                    resume_note=f"桌面端原会话直连发送完成（{win_label}）",
+                )
+            if ax.busy:
+                return DriverResult(
+                    ok=False,
+                    output="",
+                    driver_name="codex_desktop_ax",
+                    model_used="desktop",
+                    exit_code=1,
+                    busy=True,
+                    raw_stderr=ax.error,
+                )
+            if ax.permission_denied:
+                return DriverResult(
+                    ok=False,
+                    output="",
+                    driver_name="codex_desktop_ax",
+                    model_used="desktop",
+                    exit_code=1,
+                    raw_stderr=ax.error,
+                )
+            # Fall through to CLI resume if Desktop isn't running or sidebar item wasn't visible
+
         binary = find_codex_binary()
         if not binary:
             return DriverResult(
@@ -210,7 +246,7 @@ class CodexCLIDriver(BaseDriver):
             if proc.returncode == 0:
                 short_id = f" ({new_thread_id[:8]})" if new_thread_id else ""
                 resume_note = (
-                    f"原会话正被 Codex 桌面端占用，已自动 fork 继承全部历史上下文续跑{short_id}"
+                    f"桌面端未匹配到该会话且原会话存在写锁，已自动 fork 继承上下文续跑{short_id}"
                 )
 
         is_rl = any(m in combined.lower() for m in RATE_LIMIT_MARKERS) and proc.returncode != 0
