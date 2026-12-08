@@ -1,0 +1,124 @@
+"""Build self-contained standalone binaries via PyInstaller for macOS and Windows."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+DIST = ROOT / "dist"
+BUILD = ROOT / "build" / "pyinstaller"
+
+
+def _add_data_arg(src_path: Path, dest_rel: str) -> str:
+    sep = ";" if sys.platform.startswith("win") else ":"
+    return f"{src_path}{sep}{dest_rel}"
+
+
+def _run(cmd: list[str]) -> None:
+    print("▶", " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=str(ROOT), check=True)
+
+
+def _common_pyinstaller_args() -> list[str]:
+    static_dir = SRC / "token_juicer" / "web" / "static"
+    bridge_py = SRC / "token_juicer" / "sidecar" / "agy_bridge.py"
+    return [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--paths",
+        str(SRC),
+        "--workpath",
+        str(BUILD),
+        "--specpath",
+        str(BUILD),
+        "--add-data",
+        _add_data_arg(static_dir, os.path.join("token_juicer", "web", "static")),
+        "--add-data",
+        _add_data_arg(bridge_py, os.path.join("token_juicer", "sidecar")),
+        "--hidden-import",
+        "uvicorn.logging",
+        "--hidden-import",
+        "uvicorn.loops.auto",
+        "--hidden-import",
+        "uvicorn.protocols.http.auto",
+        "--hidden-import",
+        "uvicorn.lifespan.on",
+    ]
+
+
+def build_macos() -> Path:
+    DIST.mkdir(parents=True, exist_ok=True)
+    cmd = _common_pyinstaller_args() + [
+        "--onefile",
+        "--name",
+        "juicer",
+        "--distpath",
+        str(DIST),
+        str(SRC / "token_juicer" / "cli.py"),
+    ]
+    _run(cmd)
+    out = DIST / "juicer"
+    print(f"✅ Built standalone macOS CLI helper: {out}")
+    return out
+
+
+def build_windows() -> Path:
+    bundle_dir = DIST / "TokenJuicer"
+    if bundle_dir.exists():
+        shutil.rmtree(bundle_dir)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. CLI executable: juicer.exe
+    cli_cmd = _common_pyinstaller_args() + [
+        "--onefile",
+        "--name",
+        "juicer",
+        "--distpath",
+        str(bundle_dir),
+        str(SRC / "token_juicer" / "cli.py"),
+    ]
+    _run(cli_cmd)
+
+    # 2. Windowless tray app executable: TokenJuicer.exe
+    tray_cmd = _common_pyinstaller_args() + [
+        "--onefile",
+        "--windowed",
+        "--name",
+        "TokenJuicer",
+        "--distpath",
+        str(bundle_dir),
+        "--hidden-import",
+        "pystray._win32",
+        str(SRC / "token_juicer" / "tray_entry.py"),
+    ]
+    _run(tray_cmd)
+
+    zip_path = DIST / "TokenJuicer-windows.zip"
+    if zip_path.exists():
+        zip_path.unlink()
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file in sorted(bundle_dir.rglob("*")):
+            if file.is_file():
+                zf.write(file, arcname=str(Path("TokenJuicer") / file.relative_to(bundle_dir)))
+    print(f"✅ Packaged Windows release bundle: {zip_path}")
+    return zip_path
+
+
+def main() -> None:
+    if sys.platform.startswith("win"):
+        build_windows()
+    else:
+        build_macos()
+
+
+if __name__ == "__main__":
+    main()

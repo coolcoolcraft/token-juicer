@@ -18,6 +18,9 @@ tray = [
     "pystray>=0.19",
     "pillow>=10.4",
 ]
+build = [
+    "pyinstaller>=6.10",
+]
 
 [dependency-groups]
 dev = [

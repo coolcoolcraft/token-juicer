@@ -29,7 +29,43 @@
 }
 
 - (NSString *)projectPath {
+    NSString *envDir = NSProcessInfo.processInfo.environment[@"TOKEN_JUICER_PROJECT_DIR"];
+    if (envDir.length > 0) return envDir;
     return [NSHomeDirectory() stringByAppendingPathComponent:@"project/token-juicer"];
+}
+
+- (nullable NSString *)findStandaloneJuicerBinary {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundled = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/juicer"];
+    if ([fm isExecutableFileAtPath:bundled]) return bundled;
+    NSArray<NSString *> *candidates = @[
+        [NSHomeDirectory() stringByAppendingPathComponent:@".local/bin/juicer"],
+        @"/opt/homebrew/bin/juicer",
+        @"/usr/local/bin/juicer",
+    ];
+    for (NSString *c in candidates) {
+        if ([fm isExecutableFileAtPath:c]) return c;
+    }
+    return nil;
+}
+
+- (nullable NSTask *)makeJuicerTaskWithArguments:(NSArray<NSString *> *)juicerArgs {
+    NSString *standalone = [self findStandaloneJuicerBinary];
+    if (standalone) {
+        NSTask *t = [[NSTask alloc] init];
+        t.executableURL = [NSURL fileURLWithPath:standalone];
+        t.arguments = juicerArgs;
+        t.environment = TJEnrichedEnvironment();
+        return t;
+    }
+    NSString *uv = TJFindUvBinary();
+    if (!uv) return nil;
+    NSTask *t = [[NSTask alloc] init];
+    t.executableURL = [NSURL fileURLWithPath:uv];
+    t.arguments = [@[@"run", @"juicer"] arrayByAddingObjectsFromArray:juicerArgs];
+    t.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
+    t.environment = TJEnrichedEnvironment();
+    return t;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -267,18 +303,13 @@
         }] resume];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)));
 
-        NSString *uv = TJFindUvBinary();
-        if (!reachable && uv) {
+        NSTask *web = reachable ? nil : [self makeJuicerTaskWithArguments:@[@"web"]];
+        if (!reachable && web) {
             NSTask *killOld = [[NSTask alloc] init];
             killOld.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pkill"];
             killOld.arguments = @[@"-f", @"juicer web"];
             @try { [killOld launchAndReturnError:nil]; [killOld waitUntilExit]; } @catch (NSException *ignored) {}
 
-            NSTask *web = [[NSTask alloc] init];
-            web.executableURL = [NSURL fileURLWithPath:uv];
-            web.arguments = @[@"run", @"juicer", @"web"];
-            web.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
-            web.environment = TJEnrichedEnvironment();
             web.standardOutput = [NSFileHandle fileHandleWithNullDevice];
             web.standardError = [NSFileHandle fileHandleWithNullDevice];
             @try { [web launchAndReturnError:nil]; } @catch (NSException *ignored) {}
@@ -294,9 +325,9 @@
 }
 
 - (void)popoverDidRequestRunTick {
-    NSString *uv = TJFindUvBinary();
-    if (!uv) {
-        self.actionMessage = @"未找到 uv 命令";
+    NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-tick"]];
+    if (!t) {
+        self.actionMessage = @"未找到内置 juicer 或 uv 命令";
         [self updateUI];
         return;
     }
@@ -304,11 +335,6 @@
     [self updateUI];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSTask *t = [[NSTask alloc] init];
-        t.executableURL = [NSURL fileURLWithPath:uv];
-        t.arguments = @[@"run", @"juicer", @"watch-tick"];
-        t.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
-        t.environment = TJEnrichedEnvironment();
         NSPipe *p = [NSPipe pipe];
         t.standardOutput = p;
         t.standardError = p;
@@ -336,9 +362,9 @@
 }
 
 - (void)popoverDidRequestRunWatchNow:(NSString *)watchId {
-    NSString *uv = TJFindUvBinary();
-    if (!uv) {
-        self.actionMessage = @"未找到 uv 命令";
+    NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-tick", @"--watch-id", watchId]];
+    if (!t) {
+        self.actionMessage = @"未找到内置 juicer 或 uv 命令";
         [self updateUI];
         return;
     }
@@ -346,11 +372,6 @@
     [self updateUI];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSTask *t = [[NSTask alloc] init];
-        t.executableURL = [NSURL fileURLWithPath:uv];
-        t.arguments = @[@"run", @"juicer", @"watch-tick", @"--watch-id", watchId];
-        t.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
-        t.environment = TJEnrichedEnvironment();
         NSPipe *p = [NSPipe pipe];
         t.standardOutput = p;
         t.standardError = p;
@@ -366,18 +387,13 @@
 }
 
 - (void)popoverDidRequestPauseWatch:(NSString *)watchId {
-    NSString *uv = TJFindUvBinary();
-    if (!uv) {
-        self.actionMessage = @"未找到 uv 命令";
+    NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-pause", watchId]];
+    if (!t) {
+        self.actionMessage = @"未找到内置 juicer 或 uv 命令";
         [self updateUI];
         return;
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSTask *t = [[NSTask alloc] init];
-        t.executableURL = [NSURL fileURLWithPath:uv];
-        t.arguments = @[@"run", @"juicer", @"watch-pause", watchId];
-        t.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
-        t.environment = TJEnrichedEnvironment();
         BOOL launched = [t launchAndReturnError:nil];
         if (launched) [t waitUntilExit];
         dispatch_async(dispatch_get_main_queue(), ^{

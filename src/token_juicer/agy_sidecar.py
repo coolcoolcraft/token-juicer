@@ -10,6 +10,7 @@ import json
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -95,11 +96,20 @@ def send_via_sidecar(
     return SidecarSendResult(ok=False, error=f"sidecar 在 {int(timeout)}s 内无响应")
 
 
+def _bundled_bridge_script() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "token_juicer" / "sidecar" / "agy_bridge.py"
+        if bundled.is_file():
+            return bundled
+    return Path(__file__).resolve().parent / "sidecar" / "agy_bridge.py"
+
+
 def install_sidecar() -> Path:
     """Install sidecar.json + bridge script into ~/.gemini/config/sidecars/token-juicer."""
     target = sidecar_dir()
     target.mkdir(parents=True, exist_ok=True)
-    src = Path(__file__).resolve().parent / "sidecar" / "agy_bridge.py"
+    src = _bundled_bridge_script()
     bridge = target / "bridge.py"
     shutil.copyfile(src, bridge)
     python3 = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else (shutil.which("python3") or "python3")
@@ -119,7 +129,7 @@ def install_sidecar() -> Path:
 
 def install_remote_sidecar(ssh_host: str) -> str:
     """Copy bridge.py and sidecar.json onto a remote SSH host (never modifies config.json)."""
-    src = Path(__file__).resolve().parent / "sidecar" / "agy_bridge.py"
+    src = _bundled_bridge_script()
     bridge_bytes = src.read_text(encoding="utf-8")
     host = SSHHostConfig(hostname=ssh_host, display_name=ssh_host)
     remote_setup = (

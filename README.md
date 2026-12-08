@@ -18,7 +18,20 @@
 - **`antigravity_3p`（Google AI Pro · Claude & GPT 5h×7d 池）**：同订阅下独立计费的第三方模型组，默认 `claude-sonnet-5-5-medium`，周消耗偏快时自动降档 `claude-sonnet-5-5-low`。
 - **L1/L2 水位感知 + 周耗尽钳位**：L1 直接调用 `codex app-server`（JSON-RPC `account/rateLimits/read`）与 `agy usage --json`；7 天周上限归零时强制将 5h 可用度钳位为 `0%`。三池严格隔离，绝不跨池路由。
 
-## 二、快速开始
+## 二、快速安装（零 Python / uv 依赖）
+
+推送版本 tag（如 `v0.2.0`）后，GitHub Actions 会自动构建并发布双端独立包 `TokenJuicer-macos.zip` 与 `TokenJuicer-windows.zip` 到 GitHub Releases（将 `<owner>` 替换为你的 GitHub 用户名）：
+
+- **macOS（一行命令安装 `/Applications/TokenJuicer.app` + 全局 `juicer` CLI，无 Gatekeeper 弹窗）**：
+  ```bash
+  TOKEN_JUICER_REPO="<owner>/token-juicer" curl -fsSL https://raw.githubusercontent.com/<owner>/token-juicer/main/scripts/install.sh | bash
+  ```
+- **Windows（下载 Release 预编译包 `TokenJuicer-windows.zip`，解压后直接运行 `TokenJuicer.exe`）**：
+  ```powershell
+  $d="$env:LOCALAPPDATA\Programs\TokenJuicer"; mkdir -Force $d | Out-Null; curl.exe -fL "https://github.com/<owner>/token-juicer/releases/latest/download/TokenJuicer-windows.zip" -o "$env:TEMP\tj.zip"; Expand-Archive -Force "$env:TEMP\tj.zip" "$env:TEMP\tj"; Move-Item -Force "$env:TEMP\tj\TokenJuicer\*" $d; Start-Process "$d\TokenJuicer.exe"
+  ```
+
+### 开发者本地源码运行
 
 ```bash
 cd ~/project/token-juicer

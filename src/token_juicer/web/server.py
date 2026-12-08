@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -17,7 +18,17 @@ from token_juicer.recipes import enqueue_recipe
 from token_juicer.report import generate_morning_report
 from token_juicer.sessions import list_external_sessions, list_product_sessions
 
-STATIC_DIR = Path(__file__).parent / "static"
+
+def _resolve_static_dir() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "token_juicer" / "web" / "static"
+        if bundled.is_dir():
+            return bundled
+    return Path(__file__).parent / "static"
+
+
+STATIC_DIR = _resolve_static_dir()
 
 
 class CreateTaskRequest(BaseModel):
