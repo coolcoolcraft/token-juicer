@@ -183,6 +183,12 @@ def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> 
             "has_more": False,
         }
 
+    @app.get("/api/sidecar")
+    def sidecar_state() -> dict:
+        from token_juicer.agy_sidecar import sidecar_alive
+
+        return {"alive": sidecar_alive()}
+
     @app.get("/api/watches")
     def list_watches() -> dict:
         items = engine.db.list_watches(limit=50)

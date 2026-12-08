@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import sqlite3
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from token_juicer.ax_bridge import send_desktop_resume
 from token_juicer.discovery import describe_codex_binary, find_codex_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
@@ -26,6 +29,51 @@ ACTIVE_WRITER_MARKERS = (
     "already has an active writer",
     "thread-store conflict",
 )
+
+
+_QUEUED_RE = re.compile(r"Queued message ([0-9a-fA-F-]{36})")
+
+
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+
+
+def codex_desktop_running() -> bool:
+    """True when the ChatGPT/Codex desktop app (which consumes `codex queue`) is running."""
+    try:
+        res = subprocess.run(
+            ["pgrep", "-f", "ChatGPT.app/Contents/MacOS/ChatGPT"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return res.returncode == 0 and bool(res.stdout.strip())
+
+
+def parse_queued_message_id(text: str) -> Optional[str]:
+    m = _QUEUED_RE.search(text or "")
+    return m.group(1) if m else None
+
+
+def queue_item_pending(message_id: str, db_path: Optional[Path] = None) -> Optional[bool]:
+    """True if the queued item is still waiting, False once consumed, None if unknown."""
+    target = db_path or (codex_home() / "queue_1.sqlite")
+    if not target.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2.0)
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM queued_items WHERE id = ? LIMIT 1", (message_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return row is not None
 
 
 def parse_codex_jsonl_thread_id(stdout: str) -> Optional[str]:
@@ -170,6 +218,56 @@ class CodexCLIDriver(BaseDriver):
                 raw_stderr=f"Timed out after {timeout}s",
             )
 
+    def _queue_resume(
+        self,
+        binary: str,
+        session_id: str,
+        prompt: str,
+        consume_wait: float = 45.0,
+        poll_interval: float = 1.5,
+    ) -> Optional[DriverResult]:
+        """Deliver via `codex queue`; return None when the queue path is unusable."""
+        try:
+            proc = subprocess.run(
+                [binary, "queue", "--thread", session_id, "--message", prompt, "--resume"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        combined = f"{proc.stdout}\n{proc.stderr}"
+        message_id = parse_queued_message_id(combined)
+        if proc.returncode != 0 or not message_id:
+            return None
+
+        consumed = False
+        deadline = time.monotonic() + consume_wait
+        while time.monotonic() < deadline:
+            pending = queue_item_pending(message_id)
+            if pending is False:
+                consumed = True
+                break
+            if pending is None:
+                break
+            time.sleep(poll_interval)
+
+        short = session_id[:8]
+        if consumed:
+            note = f"已通过 codex queue 精确投递到原会话 {short}，桌面端已接收并开始执行"
+        else:
+            note = f"已通过 codex queue 入队原会话 {short}，桌面端空闲后自动执行"
+        return DriverResult(
+            ok=True,
+            output=note,
+            driver_name="codex_queue",
+            model_used="desktop",
+            estimated_units=8.0,
+            exit_code=0,
+            resume_note=note,
+        )
+
     def resume_session(
         self,
         session_id: str,
@@ -181,50 +279,6 @@ class CodexCLIDriver(BaseDriver):
         session_title: Optional[str] = None,
     ) -> DriverResult:
         desktop_fallback_reason = ""
-        if provider in (None, "codex") and session_title:
-            ax = send_desktop_resume(
-                "codex",
-                session_title=session_title,
-                prompt=prompt,
-                session_id=session_id,
-            )
-            if ax.ok:
-                win_label = ax.window_title or session_title
-                sid_tag = f" · id={ax.verified_session_id[:8]}" if ax.verified_session_id else ""
-                return DriverResult(
-                    ok=True,
-                    output=f"已直接向 Codex 桌面端原会话「{win_label}」发送续跑指令（{ax.mode}{sid_tag}），请在桌面端查看实时生成进度。",
-                    driver_name="codex_desktop_ax",
-                    model_used="desktop",
-                    estimated_units=8.0,
-                    exit_code=0,
-                    resume_note=f"桌面端原会话直连发送完成（{win_label}）",
-                )
-            if ax.busy:
-                return DriverResult(
-                    ok=False,
-                    output="",
-                    driver_name="codex_desktop_ax",
-                    model_used="desktop",
-                    exit_code=1,
-                    busy=True,
-                    raw_stderr=ax.error,
-                )
-            if ax.permission_denied or ax.session_mismatch:
-                return DriverResult(
-                    ok=False,
-                    output="",
-                    driver_name="codex_desktop_ax",
-                    model_used="desktop",
-                    exit_code=1,
-                    raw_stderr=ax.error,
-                )
-            if ax.screen_locked:
-                desktop_fallback_reason = "锁屏/熄屏夜间模式"
-            elif ax.session_not_found:
-                desktop_fallback_reason = "桌面侧栏未展开该会话"
-            # Fall through cleanly to headless CLI resume/fork!
-
         binary = find_codex_binary()
         if not binary:
             return DriverResult(
@@ -234,6 +288,16 @@ class CodexCLIDriver(BaseDriver):
                 exit_code=127,
                 raw_stderr="codex CLI not installed",
             )
+
+        # Primary path: official `codex queue` — delivered by exact thread UUID into the
+        # original session and consumed by the running desktop app. No GUI, works while locked.
+        if codex_desktop_running():
+            queued = self._queue_resume(binary, session_id, prompt)
+            if queued is not None:
+                return queued
+            desktop_fallback_reason = "codex queue 不可用"
+        else:
+            desktop_fallback_reason = "桌面端未运行"
 
         proc, timeout_res = self._run_codex_session_cmd(
             binary, "resume", session_id, prompt, cwd, timeout, model_tier

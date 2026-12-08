@@ -12,7 +12,7 @@ from typing import Optional
 
 import httpx
 
-from token_juicer.ax_bridge import send_desktop_resume
+from token_juicer.agy_sidecar import send_via_sidecar, sidecar_alive
 from token_juicer.discovery import find_agy_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
@@ -301,44 +301,27 @@ class AntigravityAPIDriver(BaseDriver):
             ]
             return self._run_agy_json(cmd, cwd, timeout, tier)
 
-        if provider in (None, "antigravity_desktop") and session_title:
-            ax = send_desktop_resume(
-                "antigravity_desktop",
-                session_title=session_title,
-                prompt=prompt,
-                session_id=session_id,
-            )
-            if ax.ok:
-                win_label = ax.window_title or session_title
-                return DriverResult(
-                    ok=True,
-                    output=f"已直接向 Antigravity 桌面端原会话「{win_label}」发送续跑指令（{ax.mode}），请在桌面端查看实时生成进度。",
-                    driver_name="antigravity_desktop_ax",
-                    model_used="desktop",
-                    estimated_units=6.0,
-                    exit_code=0,
-                    resume_note=f"桌面端原会话直连发送完成（{win_label}）",
-                )
-            if ax.busy:
-                return DriverResult(
-                    ok=False,
-                    output="",
-                    driver_name="antigravity_desktop_ax",
-                    model_used="desktop",
-                    exit_code=1,
-                    busy=True,
-                    raw_stderr=ax.error,
-                )
-            if ax.permission_denied or ax.session_mismatch:
-                return DriverResult(
-                    ok=False,
-                    output="",
-                    driver_name="antigravity_desktop_ax",
-                    model_used="desktop",
-                    exit_code=1,
-                    raw_stderr=ax.error,
-                )
-            # If screen_locked / not_running / session_not_found -> fall through to headless transcript + agy -p
+        if provider in (None, "antigravity_desktop"):
+            fallback_reason = ""
+            if sidecar_alive():
+                sent = send_via_sidecar(session_id, prompt, model=model_tier)
+                if sent.ok:
+                    label = session_title or session_id[:8]
+                    note = f"已通过官方 Sidecar 以用户身份精确投递到桌面端原会话「{label}」({session_id[:8]})"
+                    return DriverResult(
+                        ok=True,
+                        output=note,
+                        driver_name="antigravity_sidecar",
+                        model_used="desktop",
+                        estimated_units=6.0,
+                        exit_code=0,
+                        resume_note=note,
+                    )
+                fallback_reason = f"Sidecar 投递失败: {sent.error}"
+            else:
+                fallback_reason = "TokenJuicer Sidecar 未运行（请在 Antigravity Automations 面板启用）"
+        else:
+            fallback_reason = ""
 
         context_excerpt = extract_antigravity_transcript_context(session_id)
         if context_excerpt:
@@ -348,7 +331,7 @@ class AntigravityAPIDriver(BaseDriver):
                 f"---\n{context_excerpt}\n---\n\n"
                 f"请基于上述进度继续执行以下指令：\n{prompt}"
             )
-            note = "已自动提取 Antigravity 桌面端上下文并在 agy 会话中续跑"
+            note = f"[{fallback_reason}] 已自动提取 Antigravity 桌面端上下文并在 agy 会话中续跑" if fallback_reason else "已自动提取 Antigravity 桌面端上下文并在 agy 会话中续跑"
         else:
             wrapped = (
                 f"[续跑参考会话 ID: {session_id}]\n\n"

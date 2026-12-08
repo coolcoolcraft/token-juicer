@@ -18,6 +18,8 @@
 @property (nonatomic, assign) NSInteger refreshInterval;
 @property (nonatomic, assign) BOOL launchAtLogin;
 @property (nonatomic, strong, nullable) NSTimer *refreshTimer;
+@property (nonatomic, strong, nullable) NSTask *caffeinateTask;
+@property (nonatomic, assign) BOOL keepAwake;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lastFiveHourPct;
 @end
 
@@ -37,6 +39,9 @@
     NSInteger savedInt = [ud integerForKey:@"tj_refresh_interval"];
     self.refreshInterval = (savedInt == 60 || savedInt == 180 || savedInt == 300 || savedInt == 900) ? savedInt : 180;
     self.launchAtLogin = [[NSFileManager defaultManager] fileExistsAtPath:[self launchAgentPath]];
+    if ([ud boolForKey:@"tj_keep_awake"]) {
+        [self setKeepAwake:YES persist:NO];
+    }
 
     self.pools = @[
         [TJPoolQuota placeholderForPoolId:@"codex_5h"],
@@ -82,6 +87,7 @@
 }
 
 - (void)updateUI {
+    self.popoverController.keepAwake = self.keepAwake;
     NSStatusBarButton *btn = self.statusItem.button;
     if (self.displayMode == TJDisplayModeCompactText) {
         btn.image = nil;
@@ -175,6 +181,38 @@
     [[NSUserDefaults standardUserDefaults] setInteger:seconds forKey:@"tj_refresh_interval"];
     [self scheduleTimer];
     [self updateUI];
+}
+
+- (void)setKeepAwake:(BOOL)enabled persist:(BOOL)persist {
+    if (self.caffeinateTask) {
+        if (self.caffeinateTask.isRunning) [self.caffeinateTask terminate];
+        self.caffeinateTask = nil;
+    }
+    self.keepAwake = NO;
+    if (enabled) {
+        // -i: no idle sleep, -s: no system sleep on AC. Display may still turn off and the Mac stays locked.
+        NSTask *t = [[NSTask alloc] init];
+        t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/caffeinate"];
+        t.arguments = @[@"-i", @"-s"];
+        NSError *err = nil;
+        if ([t launchAndReturnError:&err]) {
+            self.caffeinateTask = t;
+            self.keepAwake = YES;
+        }
+    }
+    if (persist) {
+        [[NSUserDefaults standardUserDefaults] setBool:self.keepAwake forKey:@"tj_keep_awake"];
+    }
+}
+
+- (void)popoverDidToggleKeepAwake:(BOOL)enabled {
+    [self setKeepAwake:enabled persist:YES];
+    self.actionMessage = self.keepAwake ? @"过夜值守已开启：插电时 Mac 不会深度休眠，屏幕照常可锁" : @"过夜值守已关闭";
+    [self updateUI];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    if (self.caffeinateTask.isRunning) [self.caffeinateTask terminate];
 }
 
 - (void)popoverDidToggleLaunchAtLogin:(BOOL)enabled {

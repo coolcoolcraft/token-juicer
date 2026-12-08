@@ -10,6 +10,7 @@ NSImage *TJRenderMenuBarMeterIcon(NSArray<TJPoolQuota *> *pools);
 - (void)popoverDidChangeDisplayMode:(TJDisplayMode)mode;
 - (void)popoverDidChangeRefreshInterval:(NSInteger)seconds;
 - (void)popoverDidToggleLaunchAtLogin:(BOOL)enabled;
+- (void)popoverDidToggleKeepAwake:(BOOL)enabled;
 - (void)popoverDidRequestOpenWeb;
 - (void)popoverDidRequestRunTick;
 - (void)popoverDidRequestRunWatchNow:(NSString *)watchId;
@@ -20,6 +21,7 @@ NSImage *TJRenderMenuBarMeterIcon(NSArray<TJPoolQuota *> *pools);
 @interface TJPopoverController : NSViewController
 
 @property (nonatomic, weak, nullable) id<TJPopoverDelegate> delegate;
+@property (nonatomic, assign) BOOL keepAwake;
 
 - (void)updateWithPools:(NSArray<TJPoolQuota *> *)pools
             watches:(NSArray<TJWatchSummary *> *)watches

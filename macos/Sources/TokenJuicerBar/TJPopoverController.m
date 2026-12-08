@@ -270,6 +270,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
 @property (nonatomic, strong) NSPopUpButton *displayPopup;
 @property (nonatomic, strong) NSPopUpButton *intervalPopup;
 @property (nonatomic, strong) NSSwitch *launchSwitch;
+@property (nonatomic, strong) NSSwitch *awakeSwitch;
 @end
 
 @implementation TJPopoverController
@@ -401,12 +402,20 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     _launchSwitch.target = self;
     _launchSwitch.action = @selector(onLaunchSwitchChanged:);
 
+    _awakeSwitch = [[NSSwitch alloc] init];
+    _awakeSwitch.controlSize = NSControlSizeSmall;
+    _awakeSwitch.target = self;
+    _awakeSwitch.action = @selector(onAwakeSwitchChanged:);
+
     NSStackView *row1 = [self settingRow:@"状态栏显示" control:_displayPopup];
     NSStackView *row2 = [self settingRow:@"自动刷新" control:_intervalPopup];
     NSStackView *row3 = [self settingRow:@"登录时自动启动" control:_launchSwitch];
+    NSStackView *row4 = [self settingRow:@"🌙 过夜值守（防休眠·照常锁屏）" control:_awakeSwitch];
     [stack addArrangedSubview:row1];
     [stack addArrangedSubview:row2];
     [stack addArrangedSubview:row3];
+    [stack addArrangedSubview:row4];
+    [row4.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     [row1.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     [row2.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     [row3.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
@@ -542,6 +551,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     [self.intervalPopup selectItemAtIndex:idx];
 
     self.launchSwitch.state = launchAtLogin ? NSControlStateValueOn : NSControlStateValueOff;
+    self.awakeSwitch.state = self.keepAwake ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
 - (void)onRefresh:(id)sender { [self.delegate popoverDidRequestRefresh]; }
@@ -551,6 +561,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     NSInteger idx = MAX(0, MIN(3, self.intervalPopup.indexOfSelectedItem));
     [self.delegate popoverDidChangeRefreshInterval:map[idx]];
 }
+- (void)onAwakeSwitchChanged:(id)sender { [self.delegate popoverDidToggleKeepAwake:(self.awakeSwitch.state == NSControlStateValueOn)]; }
 - (void)onLaunchSwitchChanged:(id)sender { [self.delegate popoverDidToggleLaunchAtLogin:(self.launchSwitch.state == NSControlStateValueOn)]; }
 - (void)onOpenWeb:(id)sender { [self.delegate popoverDidRequestOpenWeb]; }
 - (void)onRunTick:(id)sender { [self.delegate popoverDidRequestRunTick]; }

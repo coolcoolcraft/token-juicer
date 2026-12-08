@@ -404,6 +404,30 @@ def watch_pause(
     console.print(f"[yellow]已暂停续跑[/yellow] `{watch_id}` ({w.session_title})")
 
 
+@app.command("sidecar-install")
+def sidecar_install() -> None:
+    """安装 Antigravity 官方 Sidecar（续跑桥），用于锁屏时仍能直发桌面端原会话。"""
+    from token_juicer.agy_sidecar import install_sidecar, sidecar_alive
+
+    target = install_sidecar()
+    console.print(f"[green]✓ 已写入 Sidecar: {target}[/green]")
+    if sidecar_alive():
+        console.print("[green]✓ Sidecar 已在运行[/green]")
+    else:
+        console.print(
+            "[yellow]下一步：在 Antigravity 左侧栏 Automations 面板启用「TokenJuicer 续跑桥」"
+            "（需你手动点一次启用）。[/yellow]"
+        )
+
+
+@app.command("sidecar-status")
+def sidecar_status() -> None:
+    """查看 Antigravity Sidecar 续跑桥是否在线。"""
+    from token_juicer.agy_sidecar import sidecar_alive
+
+    console.print("在线" if sidecar_alive() else "离线（未启用或未安装）")
+
+
 @app.command("launchd-plist")
 def launchd_plist(
     write: bool = typer.Option(False, "--write", help="写入 ~/Library/LaunchAgents/com.tokenjuicer.agent.plist"),

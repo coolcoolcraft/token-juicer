@@ -392,6 +392,7 @@
       }).join("") : '<div class="sub">暂无托管续跑会话，请在左侧选择会话加入。</div>';
     }
 
+    let sidecarAlive = false;
     let currentProduct = "codex";
     let cachedSessions = [];
     let nextCursor = null;
@@ -428,6 +429,9 @@
         document.getElementById("w_pool").value = "antigravity_gemini";
         document.getElementById("w_provider").value = "antigravity_desktop";
       }
+      if (prod === "antigravity") {
+        fetch("/api/sidecar").then(r => r.json()).then(d => { sidecarAlive = !!d.alive; renderSessionsList(); }).catch(() => {});
+      }
       loadSessions(true);
     }
 
@@ -439,7 +443,8 @@
       }
       const modeLabel = p => {
         if (p === "agy_cli") return "CLI 原会话接续";
-        return "桌面原会话直连";
+        if (p === "codex") return "原会话直投 · codex queue";
+        return sidecarAlive ? "原会话直投 · Sidecar" : "Sidecar 未启用 · 无头兜底";
       };
       const rowsHtml = cachedSessions.map((s, idx) => {
         const isSel = s.session_id === selectedSessionId;
