@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🍹 TokenJuicer · 水箱仪表盘与早安收菜台</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card: rgba(20, 27, 45, 0.85);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px;
+    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; margin-bottom: 22px;
+    }
+    h1 { margin: 0; font-size: 1.5rem; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 0.88rem; margin-top: 4px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--text);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      padding: 8px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 500;
+      transition: all 0.15s ease;
+    }
+    button:hover { background: rgba(56, 189, 248, 0.28); transform: translateY(-1px); }
+    button.btn-green { background: rgba(52, 211, 153, 0.15); border-color: rgba(52, 211, 153, 0.45); }
+    button.btn-amber { background: rgba(251, 191, 36, 0.15); border-color: rgba(251, 191, 36, 0.45); }
+    button.btn-red { background: rgba(248, 113, 113, 0.15); border-color: rgba(248, 113, 113, 0.45); }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1.35fr; gap: 16px; margin-bottom: 20px; }
+    @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      backdrop-filter: blur(12px);
+    }
+    .tank-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 12px; }
+    .tank-title { font-weight: 600; font-size: 1rem; }
+    .badge {
+      display: inline-block; padding: 3px 8px; border-radius: 999px;
+      font-size: 0.72rem; font-weight: 600; letter-spacing: 0.02em;
+      background: rgba(148, 163, 184, 0.18); color: var(--text);
+    }
+    .badge.ok { background: rgba(52, 211, 153, 0.2); color: var(--green); }
+    .badge.warn { background: rgba(251, 191, 36, 0.2); color: var(--amber); }
+    .badge.stop { background: rgba(248, 113, 113, 0.2); color: var(--red); }
+    .badge.probe { background: rgba(167, 139, 250, 0.2); color: var(--purple); }
+    .tank-visual {
+      position: relative; height: 92px; border-radius: 12px;
+      background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border);
+      overflow: hidden; margin-bottom: 12px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .tank-fill {
+      position: absolute; bottom: 0; left: 0; right: 0;
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.55), rgba(37, 99, 235, 0.85));
+      transition: height 0.5s ease;
+    }
+    .tank-fill.daily { background: linear-gradient(180deg, rgba(52, 211, 153, 0.55), rgba(5, 150, 105, 0.85)); }
+    .tank-fill.clamped { background: linear-gradient(180deg, rgba(248, 113, 113, 0.55), rgba(185, 28, 28, 0.85)); }
+    .tank-pct { position: relative; z-index: 2; font-size: 1.7rem; font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,0.6); }
+    .meta-row { display: flex; justify-content: space-between; font-size: 0.82rem; color: var(--muted); margin: 4px 0; }
+    .weekly-bar { height: 6px; border-radius: 99px; background: rgba(148, 163, 184, 0.16); overflow: hidden; margin: 6px 0 10px; }
+    .weekly-fill { height: 100%; background: var(--purple); transition: width 0.4s ease; }
+    .reason { font-size: 0.8rem; color: var(--muted); line-height: 1.45; margin-top: 8px; }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin: 10px 0 4px; }
+    input, select, textarea {
+      width: 100%; background: rgba(15, 23, 42, 0.85); color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; font-size: 0.88rem;
+    }
+    textarea { min-height: 76px; resize: vertical; }
+    .task-item {
+      border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+      margin-bottom: 10px; background: rgba(15, 23, 42, 0.55);
+    }
+    .task-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .task-title { font-weight: 600; font-size: 0.94rem; }
+    .task-meta { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+    .task-actions { display: flex; gap: 8px; margin-top: 10px; }
+    pre {
+      background: rgba(2, 6, 23, 0.85); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; overflow-x: auto; font-size: 0.78rem; white-space: pre-wrap; color: #cbd5e1;
+      max-height: 260px;
+    }
+    .event-line { font-size: 0.8rem; color: var(--muted); padding: 6px 0; border-bottom: 1px solid rgba(148,163,184,0.08); }
+    .toast { position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--accent); padding: 10px 16px; border-radius: 10px; font-size: 0.85rem; display: none; z-index: 99; }
+    .seg-tabs { display: flex; gap: 6px; background: rgba(15, 23, 42, 0.75); padding: 4px; border-radius: 10px; border: 1px solid var(--border); margin-bottom: 10px; }
+    .seg-tab { flex: 1; text-align: center; padding: 7px 10px; border-radius: 7px; border: none; background: transparent; color: var(--muted); font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+    .seg-tab.active { background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .sess-scroll { max-height: 290px; overflow-y: auto; padding-right: 4px; margin-bottom: 12px; scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+    .sess-scroll::-webkit-scrollbar { width: 6px; }
+    .sess-scroll::-webkit-scrollbar-track { background: transparent; }
+    .sess-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 99px; }
+    .sess-row { border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; margin-bottom: 7px; background: rgba(15, 23, 42, 0.5); cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+    .sess-row:hover { border-color: rgba(56, 189, 248, 0.4); background: rgba(30, 41, 59, 0.65); }
+    .sess-row.selected { border-color: var(--accent); background: rgba(56, 189, 248, 0.1); }
+    .sess-title { font-size: 0.86rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 72%; }
+    .sess-time { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
+    .sess-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .selected-pill { padding: 8px 11px; border-radius: 9px; background: rgba(56, 189, 248, 0.08); border: 1px dashed rgba(56, 189, 248, 0.35); font-size: 0.82rem; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+    details.adv { margin-top: 8px; border: 1px solid rgba(148,163,184,0.12); border-radius: 9px; padding: 6px 10px; background: rgba(15,23,42,0.35); }
+    details.adv summary { cursor: pointer; font-size: 0.78rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>🍹 TokenJuicer · 5h 额度监控 & 会话断点续跑</h1>
+        <div class="sub" id="sys-meta">加载中...</div>
+      </div>
+      <div class="controls">
+        <button onclick="runProbe()">🔍 同步探针</button>
+        <button class="btn-green" onclick="runWatchTick()">⚡ 检查续跑</button>
+        <button onclick="refresh()">🔄 刷新</button>
+      </div>
+    </header>
+
+    <section class="grid-3" id="pools-grid"></section>
+
+    <section class="grid-2" style="margin-bottom:18px">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+          <h3 style="margin:0">🎯 选择产品与会话 · 断点续跑</h3>
+          <button type="button" onclick="loadSessions(true)">🔄 刷新</button>
+        </div>
+
+        <div class="seg-tabs">
+          <button type="button" class="seg-tab active" id="tab-codex" onclick="switchProduct('codex')">🤖 Codex (ChatGPT Plus)</button>
+          <button type="button" class="seg-tab" id="tab-antigravity" onclick="switchProduct('antigravity')">🚀 Antigravity (Google AI Pro)</button>
+        </div>
+
+        <div id="sessions-list" class="sess-scroll">加载本机会话中...</div>
+
+        <form id="watch-form" onsubmit="submitWatch(event)">
+          <div class="selected-pill" id="selected-banner">
+            <span style="color:var(--muted)">请在上方点击选择一条要托管的对话</span>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <div>
+              <label>会话标题</label>
+              <input id="w_title" required placeholder="选择会话后自动回填" />
+            </div>
+            <div>
+              <label>目标算力池</label>
+              <select id="w_pool">
+                <option value="codex_5h">codex_5h · ChatGPT Plus</option>
+                <option value="antigravity_gemini">antigravity_gemini · Google AI Pro</option>
+                <option value="antigravity_3p">antigravity_3p · Claude/GPT 3P</option>
+              </select>
+            </div>
+          </div>
+
+          <label>重置后自动续跑指令 (Resume Prompt)</label>
+          <textarea id="w_prompt" required style="min-height:54px">额度已重置，请基于当前进度继续完成刚才未完成的任务。</textarea>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:4px">
+            <div>
+              <label>触发时机</label>
+              <select id="w_wait_reset">
+                <option value="true" selected>等待下一次重置</option>
+                <option value="false">额度达标立即续跑</option>
+              </select>
+            </div>
+            <div>
+              <label>最低剩余 % 触发</label>
+              <input id="w_min_pct" type="number" min="1" max="100" value="15" />
+            </div>
+            <div>
+              <label>最大续跑次数</label>
+              <input id="w_max_resumes" type="number" min="1" max="20" value="5" />
+            </div>
+          </div>
+
+          <details class="adv">
+            <summary>高级选项（手动修改 Session ID / 来源通道 / 工作目录）</summary>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">
+              <div>
+                <label>会话 ID</label>
+                <input id="w_session_id" required placeholder="Session UUID" />
+              </div>
+              <div>
+                <label>来源通道</label>
+                <select id="w_provider">
+                  <option value="codex">codex (ChatGPT 桌面端)</option>
+                  <option value="antigravity_desktop">antigravity_desktop (Antigravity 桌面端)</option>
+                  <option value="agy_cli">agy_cli (Antigravity CLI)</option>
+                </select>
+              </div>
+            </div>
+            <label>工作目录（可选）</label>
+            <input id="w_cwd" placeholder="/Users/..." />
+          </details>
+
+          <div style="margin-top:12px">
+            <button type="submit" class="btn-amber" style="width:100%">⏳ 加入断点续跑托管</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h3 style="margin:0">⏳ 续跑托管队列</h3>
+          <button type="button" class="btn-green" onclick="runWatchTick()">⚡ 检查续跑</button>
+        </div>
+        <div id="watches-list">加载中...</div>
+      </div>
+    </section>
+
+    <div class="card" style="margin-bottom:18px">
+      <h3 style="margin-top:0">📡 最近探针与续跑事件流</h3>
+      <div id="events-list">暂无事件</div>
+    </div>
+
+    <details class="card" style="margin-top:18px">
+      <summary style="cursor:pointer;font-weight:600;color:var(--muted)">🧪 扩展工具（配方投喂 · 早安收菜台 · 早报预览）</summary>
+      <div class="controls" style="margin:12px 0">
+        <button class="btn-amber" onclick="runPrimer()">🌅 06:30 开窗点火</button>
+        <button class="btn-green" onclick="runTick()">⚡ 立即调度 Tick</button>
+        <button onclick="loadReport()">📰 生成查看早报</button>
+      </div>
+      <section class="grid-2" style="margin-top:10px">
+        <div class="card">
+          <h3 style="margin-top:0">🧃 快捷投喂配方</h3>
+          <form id="feed-form" onsubmit="submitTask(event)">
+            <label>选择配方 (Recipe)</label>
+            <select id="recipe">
+              <option value="cross_review">红蓝军跨厂对抗 Code Review (Antigravity Claude/GPT 3P 池)</option>
+              <option value="dual_prototype">明日需求双方案竞速 (Codex vs Antigravity Gemini 双 Worktree)</option>
+              <option value="unit_test_gen">单测补齐 + 失败自动升级 (Antigravity Gemini → Codex)</option>
+              <option value="knowledge_refinery" selected>情报与知识精炼 (Antigravity Gemini 池)</option>
+              <option value="custom">自定义任务</option>
+            </select>
+            <label>目标算力池（可选，默认按配方路由）</label>
+            <select id="target_pool">
+              <option value="">自动按配方路由</option>
+              <option value="codex_5h">codex_5h · ChatGPT Plus</option>
+              <option value="antigravity_gemini">antigravity_gemini · Google AI Pro (Gemini)</option>
+              <option value="antigravity_3p">antigravity_3p · Google AI Pro (Claude/GPT)</option>
+            </select>
+            <label>任务标题</label>
+            <input id="title" required placeholder="例如：审查支付回调幂等性 / 精炼论文笔记" />
+            <label>任务指令 (Prompt)</label>
+            <textarea id="prompt" required placeholder="描述具体需求或待分析要点..."></textarea>
+            <label>Git 仓库路径（代码类任务可选，强制隔离 Worktree）</label>
+            <input id="repo_path" placeholder="/Users/.../your-repo" />
+            <label>验证门禁命令（可选，例如 pytest）</label>
+            <input id="test_cmd" placeholder="uv run pytest" />
+            <div style="margin-top:14px">
+              <button type="submit" class="btn-green" style="width:100%">入队榨汁</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0">🧺 早安收菜台 & 任务队列</h3>
+          <div id="tasks-list">加载中...</div>
+        </div>
+      </section>
+      <div class="card" style="margin-top:14px">
+        <h3 style="margin-top:0">📰 每日早报预览</h3>
+        <pre id="report-box">点击上方“生成查看早报”生成最新 Markdown 战报。</pre>
+      </div>
+    </details>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg; el.style.display = "block";
+      setTimeout(() => { el.style.display = "none"; }, 3200);
+    }
+    function fmtSec(s) {
+      if (s == null) return "未开窗";
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+      return `${h}h ${m}m`;
+    }
+    function badgeClass(dec) {
+      if (["SPRINT", "NIGHT_RUN", "IDLE_FILL", "PRIMER"].includes(dec)) return "ok";
+      if (["RESERVED_FOR_HUMAN", "HUMAN_ACTIVE_YIELD", "WEEKLY_THROTTLED"].includes(dec)) return "warn";
+      return "stop";
+    }
+    async function refresh() {
+      const [st, tk, ev, wt] = await Promise.all([
+        fetch("/api/status").then(r => r.json()),
+        fetch("/api/tasks").then(r => r.json()),
+        fetch("/api/events").then(r => r.json()),
+        fetch("/api/watches").then(r => r.json()),
+      ]);
+      document.getElementById("sys-meta").textContent =
+        `模式: ${st.dry_run ? "Dry-Run 演练" : "真实执行"} · 真人状态: ${st.human_active ? "活跃（5h池避让）" : "空闲"} · 更新: ${new Date(st.now).toLocaleTimeString()}`;
+
+      document.getElementById("pools-grid").innerHTML = st.pools.map(p => {
+        const fillCls = p.clamped_by_weekly ? "clamped" : (p.window_type === "daily" ? "daily" : "");
+        const wkHtml = p.weekly_remaining_pct != null ? `
+          <div class="meta-row"><span>7d 周配额 (${p.weekly_pace})</span><span>${p.weekly_remaining_pct.toFixed(0)}% · ${fmtSec(p.seconds_to_weekly_reset)}</span></div>
+          <div class="weekly-bar"><div class="weekly-fill" style="width:${p.weekly_remaining_pct}%"></div></div>
+        ` : `<div class="meta-row"><span>周上限</span><span>无（按日清零）</span></div>`;
+        const groups = Object.entries(p.model_groups || {}).map(([k,v]) => `<span class="badge">${k}: ${v}%</span>`).join(" ");
+        return `
+          <div class="card">
+            <div class="tank-header">
+              <div>
+                <div class="tank-title">${p.display_name}</div>
+                <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap">
+                  <span class="badge probe">探针: ${p.probe_source}</span>
+                  <span class="badge ${badgeClass(p.decision)}">${p.decision}</span>
+                  ${p.clamped_by_weekly ? '<span class="badge stop">🔒 周耗尽钳位</span>' : ''}
+                </div>
+              </div>
+            </div>
+            <div class="tank-visual">
+              <div class="tank-fill ${fillCls}" style="height:${p.window_remaining_pct}%"></div>
+              <div class="tank-pct">${p.window_remaining_pct.toFixed(0)}%</div>
+            </div>
+            <div class="meta-row"><span>窗口重置倒计时</span><span>${fmtSec(p.seconds_to_window_reset)}</span></div>
+            ${wkHtml}
+            ${groups ? `<div style="margin-top:6px">${groups}</div>` : ""}
+            <div class="reason">${p.reason}<br/>驱动: ${p.driver_status}</div>
+          </div>`;
+      }).join("");
+
+      const tasks = tk.tasks || [];
+      document.getElementById("tasks-list").innerHTML = tasks.length ? tasks.map(t => `
+        <div class="task-item">
+          <div class="task-top">
+            <span class="task-title">${t.title}</span>
+            <span class="badge ${t.status === 'harvest_ready' ? 'ok' : (t.status === 'failed' ? 'stop' : 'warn')}">${t.status}</span>
+          </div>
+          <div class="task-meta">ID: ${t.task_id} · 配方: ${t.recipe} · 池: ${t.target_pool}${t.branch_name ? ' · 分支: ' + t.branch_name : ''}${t.test_passed != null ? (t.test_passed ? ' · ✅ 测试通过' : ' · ❌ 测试失败') : ''}</div>
+          ${t.output_preview ? `<pre>${t.output_preview.slice(0, 420)}</pre>` : ''}
+          ${t.error_message ? `<div style="color:var(--red);font-size:0.8rem;margin-top:6px">${t.error_message}</div>` : ''}
+          ${t.status === 'harvest_ready' ? `
+            <div class="task-actions">
+              <button class="btn-green" onclick="harvestTask('${t.task_id}')">✅ 一键收菜</button>
+              <button class="btn-red" onclick="discardTask('${t.task_id}')">🗑 丢弃清理</button>
+            </div>` : ''}
+        </div>`).join("") : '<div class="sub">队列为空，左侧投喂一个配方试试。</div>';
+
+      document.getElementById("events-list").innerHTML = (ev.events || []).map(e =>
+        `<div class="event-line"><b>[${e.event_type}]</b> ${e.pool_id ? '(' + e.pool_id + ') ' : ''}${e.message}</div>`
+      ).join("") || '<div class="sub">暂无事件</div>';
+
+      const watches = wt.watches || [];
+      document.getElementById("watches-list").innerHTML = watches.length ? watches.map(w => {
+        const stCls = w.status === "completed" ? "ok" : (w.status === "failed" ? "stop" : "warn");
+        const until = w.wait_until ? new Date(w.wait_until).toLocaleTimeString() : "达标即触发";
+        return `
+          <div class="task-item">
+            <div class="task-top">
+              <span class="task-title">${w.session_title}</span>
+              <span class="badge ${stCls}">${w.status}</span>
+            </div>
+            <div class="task-meta">ID: ${w.watch_id} · 池: ${w.pool_id} · 来源: ${w.provider} · 续跑: ${w.resume_count}/${w.max_resumes} · 预计: ${until}</div>
+            ${w.last_output ? `<pre>${w.last_output.slice(0, 320)}</pre>` : ''}
+            ${w.last_error ? `<div style="color:var(--amber);font-size:0.8rem;margin-top:6px">${w.last_error}</div>` : ''}
+            <div class="task-actions">
+              <button class="btn-green" onclick="runWatchNow('${w.watch_id}')">⚡ 立即续跑</button>
+              ${w.status === 'paused'
+                ? `<button onclick="resumeWatch('${w.watch_id}')">▶ 恢复</button>`
+                : (w.status === 'waiting_reset' ? `<button onclick="pauseWatch('${w.watch_id}')">⏸ 暂停</button>` : '')}
+              <button class="btn-red" onclick="deleteWatch('${w.watch_id}')">🗑 删除</button>
+            </div>
+          </div>`;
+      }).join("") : '<div class="sub">暂无托管续跑会话，请在左侧选择会话加入。</div>';
+    }
+
+    let currentProduct = "codex";
+    let cachedSessions = [];
+    let nextCursor = null;
+    let hasMoreSessions = false;
+    let selectedSessionId = null;
+
+    function fmtRelTime(isoStr) {
+      if (!isoStr) return "";
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return "";
+      const now = new Date();
+      const pad = n => String(n).padStart(2, "0");
+      const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+      const yest = new Date(now); yest.setDate(now.getDate() - 1);
+      if (d.toDateString() === yest.toDateString()) return `昨天 ${hm}`;
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+    }
+
+    function shortPath(p, sid) {
+      if (!p) return sid.slice(0, 12);
+      const parts = p.split("/").filter(Boolean);
+      return parts.length >= 2 ? `…/${parts.slice(-2).join("/")}` : p;
+    }
+
+    function switchProduct(prod) {
+      currentProduct = prod;
+      document.getElementById("tab-codex").classList.toggle("active", prod === "codex");
+      document.getElementById("tab-antigravity").classList.toggle("active", prod === "antigravity");
+      if (prod === "codex") {
+        document.getElementById("w_pool").value = "codex_5h";
+        document.getElementById("w_provider").value = "codex";
+      } else {
+        document.getElementById("w_pool").value = "antigravity_gemini";
+        document.getElementById("w_provider").value = "antigravity_desktop";
+      }
+      loadSessions(true);
+    }
+
+    function renderSessionsList() {
+      const box = document.getElementById("sessions-list");
+      if (!cachedSessions.length) {
+        box.innerHTML = '<div class="sub">该产品暂无会话记录，可展开下方“高级选项”手动填写 Session ID。</div>';
+        return;
+      }
+      const rowsHtml = cachedSessions.map((s, idx) => {
+        const isSel = s.session_id === selectedSessionId;
+        return `
+          <div class="sess-row ${isSel ? 'selected' : ''}" onclick="selectSession(${idx})">
+            <div class="task-top">
+              <span class="sess-title">${isSel ? '✓ ' : ''}${s.title}</span>
+              <span class="sess-time">${fmtRelTime(s.updated_at)}</span>
+            </div>
+            <div class="sess-sub">${s.provider} · ${shortPath(s.cwd, s.session_id)}</div>
+          </div>`;
+      }).join("");
+      const moreHtml = hasMoreSessions
+        ? `<button type="button" style="width:100%;margin-top:4px;background:rgba(148,163,184,0.08)" onclick="loadSessions(false)">＋ 加载更多（再拉取 10 条）</button>`
+        : `<div class="sub" style="text-align:center;margin-top:4px">已显示最近 ${cachedSessions.length} 条会话</div>`;
+      box.innerHTML = rowsHtml + moreHtml;
+    }
+
+    async function loadSessions(reset = true) {
+      const box = document.getElementById("sessions-list");
+      if (reset) {
+        cachedSessions = [];
+        nextCursor = null;
+        hasMoreSessions = false;
+        box.innerHTML = `<div class="sub">正在拉取 ${currentProduct === 'codex' ? 'Codex' : 'Antigravity'} 最近 10 条会话...</div>`;
+      }
+      const params = new URLSearchParams({ product: currentProduct, limit: "10" });
+      if (!reset && nextCursor) params.set("cursor", nextCursor);
+
+      const resp = await fetch(`/api/sessions?${params.toString()}`);
+      if (!resp.ok) {
+        box.innerHTML = `<div class="sub" style="color:var(--amber)">加载会话失败 (HTTP ${resp.status})，请重启 juicer web</div>`;
+        return;
+      }
+      const data = await resp.json();
+      const incoming = data.sessions || [];
+      cachedSessions = reset ? incoming : cachedSessions.concat(incoming);
+      nextCursor = data.next_cursor || null;
+      hasMoreSessions = Boolean(data.has_more);
+      renderSessionsList();
+    }
+
+    function selectSession(idx) {
+      const s = cachedSessions[idx];
+      if (!s) return;
+      selectedSessionId = s.session_id;
+      document.getElementById("w_session_id").value = s.session_id;
+      document.getElementById("w_title").value = s.title;
+      document.getElementById("w_provider").value = s.provider;
+      document.getElementById("w_pool").value = s.pool_id;
+      document.getElementById("w_cwd").value = s.cwd || "";
+      document.getElementById("selected-banner").innerHTML =
+        `<span><b>已选中：</b>${s.title}</span><span class="badge ok">${s.provider}</span>`;
+      renderSessionsList();
+    }
+
+    async function submitWatch(e) {
+      e.preventDefault();
+      const body = {
+        session_id: document.getElementById("w_session_id").value.trim(),
+        session_title: document.getElementById("w_title").value.trim(),
+        provider: document.getElementById("w_provider").value,
+        pool_id: document.getElementById("w_pool").value,
+        cwd: document.getElementById("w_cwd").value.trim() || null,
+        resume_prompt: document.getElementById("w_prompt").value,
+        min_remaining_pct: Number(document.getElementById("w_min_pct").value || 15),
+        max_resumes: Number(document.getElementById("w_max_resumes").value || 5),
+        wait_for_next_reset: document.getElementById("w_wait_reset").value === "true",
+      };
+      await fetch("/api/watches", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body),
+      });
+      toast("已加入断点续跑托管");
+      refresh();
+    }
+
+    async function runWatchTick() {
+      const r = await fetch("/api/watches/tick", { method: "POST" }).then(r => r.json());
+      toast(`检查完成 (${(r.actions || []).length} 项)`);
+      refresh();
+    }
+    async function runWatchNow(id) {
+      toast("正在立即续跑...");
+      await fetch(`/api/watches/${id}/run-now`, { method: "POST" });
+      refresh();
+    }
+    async function pauseWatch(id) {
+      await fetch(`/api/watches/${id}/pause`, { method: "POST" });
+      toast("已暂停续跑");
+      refresh();
+    }
+    async function resumeWatch(id) {
+      await fetch(`/api/watches/${id}/resume`, { method: "POST" });
+      toast("已恢复托管");
+      refresh();
+    }
+    async function deleteWatch(id) {
+      await fetch(`/api/watches/${id}`, { method: "DELETE" });
+      toast("已删除托管");
+      refresh();
+    }
+
+    async function submitTask(e) {
+      e.preventDefault();
+      const body = {
+        recipe: document.getElementById("recipe").value,
+        target_pool: document.getElementById("target_pool").value || null,
+        title: document.getElementById("title").value,
+        prompt: document.getElementById("prompt").value,
+        repo_path: document.getElementById("repo_path").value || null,
+        test_cmd: document.getElementById("test_cmd").value || null,
+      };
+      const res = await fetch("/api/tasks", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) }).then(r => r.json());
+      toast(`已入队 ${res.created.length} 个任务`);
+      document.getElementById("feed-form").reset();
+      refresh();
+    }
+    async function runTick() {
+      const res = await fetch("/api/tick", { method: "POST" }).then(r => r.json());
+      toast(`Tick 完成 (${res.actions.length} 个池已评估)`);
+      refresh();
+    }
+    async function runPrimer() {
+      await fetch("/api/primer", { method: "POST" });
+      toast("已触发 5h 窗口早高峰开窗点火");
+      refresh();
+    }
+    async function runProbe() {
+      const res = await fetch("/api/probe", { method: "POST" }).then(r => r.json());
+      toast(`探针同步完成（命中 ${res.synced} 个外部读数）`);
+      refresh();
+    }
+    async function harvestTask(id) {
+      const res = await fetch(`/api/tasks/${id}/harvest`, { method: "POST" }).then(r => r.json());
+      toast(res.message);
+      refresh();
+    }
+    async function discardTask(id) {
+      await fetch(`/api/tasks/${id}/discard`, { method: "POST" });
+      toast("已丢弃并清理");
+      refresh();
+    }
+    async function loadReport() {
+      const res = await fetch("/api/report").then(r => r.json());
+      document.getElementById("report-box").textContent = res.markdown;
+      toast(`早报已生成: ${res.path}`);
+    }
+    refresh();
+    loadSessions();
+    setInterval(refresh, 15000);
+  </script>
+</body>
+</html>

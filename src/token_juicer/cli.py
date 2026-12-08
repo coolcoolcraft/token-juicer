@@ -1,0 +1,472 @@
+"""Typer CLI & macOS launchd helper for TokenJuicer."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Optional
+
+import typer
+import uvicorn
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from token_juicer.config import JuicerConfig
+from token_juicer.discovery import (
+    describe_codex_binary,
+    find_agy_binary,
+    find_codex_binary,
+)
+from token_juicer.engine import JuicerEngine
+from token_juicer.models import PoolId, RecipeType, TaskPriority, WatchStatus
+from token_juicer.recipes import enqueue_recipe
+from token_juicer.report import generate_morning_report
+from token_juicer.sessions import list_external_sessions
+from token_juicer.web.server import create_app
+
+app = typer.Typer(help="🍹 TokenJuicer: ChatGPT Plus × Google AI Pro 本地榨汁调度器")
+console = Console()
+
+
+def _fmt_seconds(sec: Optional[int]) -> str:
+    if sec is None:
+        return "未开窗"
+    h, rem = divmod(sec, 3600)
+    m = rem // 60
+    return f"{h}h {m:02d}m"
+
+
+@app.command()
+def doctor() -> None:
+    """检查本地运行环境与三大官方执行通道状态。"""
+    table = Table(title="🩺 TokenJuicer 环境与通道体检")
+    table.add_column("组件", style="cyan")
+    table.add_column("状态", style="bold")
+    table.add_column("说明 / 安装指引")
+
+    codex_bin = find_codex_binary()
+    agy_bin = find_agy_binary()
+
+    checks = [
+        ("git", shutil.which("git"), "Git Worktree 隔离必需", True),
+        (
+            "codex (ChatGPT Plus)",
+            describe_codex_binary(codex_bin) if codex_bin else None,
+            "安装 ChatGPT 桌面端，或 `npm i -g @openai/codex && codex login`",
+            True,
+        ),
+        (
+            "agy CLI (Google AI Pro · 双池探针与执行)",
+            agy_bin,
+            "brew install --cask antigravity-cli",
+            True,
+        ),
+    ]
+    for name, path, hint, required in checks:
+        if path:
+            table.add_row(name, "[green]✅ 已就绪[/green]", path)
+        elif required:
+            table.add_row(name, "[yellow]⚠️ 未检测到[/yellow]", hint)
+        else:
+            table.add_row(name, "[dim]➖ 未安装（可选）[/dim]", hint)
+
+    agy_ls = bool(os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
+    table.add_row(
+        "Antigravity Local API",
+        "[green]✅ 已就绪（桌面端）[/green]" if agy_ls else "[yellow]⚠️ 未在当前 Shell 注入[/yellow]",
+        "在 Antigravity 桌面端终端内自动可用 (ConversationService)",
+    )
+    console.print(table)
+
+
+@app.command()
+def probe() -> None:
+    """执行两级探针链（Native RPC/CLI -> Local），同步各池真实水位。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=False)
+    readings = engine.probe_chain.sync_pools(engine.db)
+    if not readings:
+        console.print("[yellow]未检测到原生探针输出（codex RPC / agy），继续沿用本地 SQLite 账本。[/yellow]")
+        return
+    for r in readings:
+        console.print(
+            f"[green]✓[/green] {r.pool_id.value} [{r.source}] "
+            f"5h/day_used={r.primary_used_pct}% weekly_used={r.secondary_used_pct}% groups={r.model_groups}"
+        )
+
+
+@app.command()
+def status() -> None:
+    """查看三大算力池当前水位、周配速、钳位状态与队列统计。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=False)
+    evals = engine.evaluate_all_pools()
+    pools = {p.pool_id: p for p in engine.db.list_pools()}
+
+    table = Table(title="🍹 TokenJuicer 三大算力池实时水位")
+    table.add_column("算力池", style="cyan")
+    table.add_column("探针")
+    table.add_column("决策", style="bold")
+    table.add_column("当前窗口剩余")
+    table.add_column("重置倒计时")
+    table.add_column("7d 周剩余")
+    table.add_column("说明")
+
+    for ev in evals:
+        p = pools[ev.pool_id]
+        wk = f"{ev.weekly_remaining_pct:.0f}% ({ev.weekly_pace.value})" if ev.weekly_remaining_pct is not None else "无周上限"
+        win_str = f"{ev.window_remaining_pct:.0f}%" + (" 🔒钳位" if ev.clamped_by_weekly else "")
+        table.add_row(
+            p.display_name,
+            ev.probe_source,
+            ev.decision.value,
+            win_str,
+            _fmt_seconds(ev.seconds_to_window_reset),
+            wk,
+            ev.reason,
+        )
+    console.print(table)
+    tasks = engine.db.list_tasks(limit=200)
+    queued = sum(1 for t in tasks if t.status.value in ("queued", "deferred"))
+    ready = sum(1 for t in tasks if t.status.value == "harvest_ready")
+    console.print(f"任务统计：排队中 [cyan]{queued}[/cyan] · 待收菜 [green]{ready}[/green] · 数据目录 `{cfg.home_dir}`")
+
+
+@app.command()
+def add(
+    recipe: RecipeType = typer.Option(RecipeType.KNOWLEDGE_REFINERY, "--recipe", "-r"),
+    title: str = typer.Option(..., "--title", "-t"),
+    prompt: str = typer.Option(..., "--prompt", "-p"),
+    pool: Optional[PoolId] = typer.Option(None, "--pool"),
+    priority: int = typer.Option(TaskPriority.P2_EVERGREEN.value, "--priority"),
+    repo: Optional[str] = typer.Option(None, "--repo"),
+    test_cmd: Optional[str] = typer.Option(None, "--test-cmd"),
+) -> None:
+    """投喂一个新的榨汁配方任务（dual_prototype 将自动创建成对 A/B 任务）。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=False)
+    created = enqueue_recipe(
+        db=engine.db,
+        recipe=recipe,
+        title=title,
+        prompt=prompt,
+        target_pool=pool,
+        priority=priority,
+        repo_path=repo,
+        test_cmd=test_cmd,
+    )
+    for t in created:
+        console.print(f"[green]✓ 已入队[/green] `{t.task_id}` -> `{t.target_pool.value}` | {t.title}")
+
+
+@app.command("feed-inbox")
+def feed_inbox() -> None:
+    """扫描 `~/.token_juicer/inbox/` 中的 `.md/.txt` 资料并批量入队精炼。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=False)
+    created = engine.ingest_inbox()
+    console.print(f"已从 `{cfg.inbox_dir}` 扫描入队 [green]{len(created)}[/green] 份资料。")
+
+
+@app.command()
+def tick(
+    dry_run: bool = typer.Option(False, "--dry-run", help="使用演练驱动安全模拟完整流程"),
+    ignore_human: bool = typer.Option(True, "--ignore-human/--respect-human"),
+) -> None:
+    """立即执行一次调度心跳。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=dry_run)
+    actions = engine.tick(human_active=False if ignore_human else None)
+    for a in actions:
+        console.print(a)
+
+
+@app.command()
+def primer(
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    pool: Optional[PoolId] = typer.Option(None, "--pool"),
+) -> None:
+    """手动触发 5h 窗口相位对齐开窗点火（模拟 06:30 开窗）。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=dry_run)
+    res = engine.fire_primer(pool_id=pool)
+    for item in res:
+        console.print(item)
+
+
+@app.command()
+def daemon(
+    interval: int = typer.Option(600, "--interval", help="心跳间隔秒数（默认 600s）"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """启动前台本地守护循环（Ctrl+C 优雅退出）。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=dry_run)
+    stop = False
+
+    def _handle_sig(_signum, _frame) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    signal.signal(signal.SIGTERM, _handle_sig)
+    console.print(f"🍹 TokenJuicer 守护进程已启动（间隔 {interval}s，dry_run={dry_run}）。按 Ctrl+C 退出。")
+    while not stop:
+        actions = engine.tick()
+        console.print(f"[dim]{time.strftime('%H:%M:%S')}[/dim] tick -> {actions}")
+        for _ in range(interval):
+            if stop:
+                break
+            time.sleep(1)
+    console.print("守护进程已安全停止。")
+
+
+@app.command()
+def harvest(task_id: str) -> None:
+    """安全收菜指定任务（若主工作区有未提交改动，将拒绝强合并并给出手动命令）。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=True)
+    res = engine.harvest_task(task_id)
+    style = "green" if res.merged else "yellow"
+    console.print(f"[{style}]{res.message}[/{style}]")
+    if res.manual_command:
+        console.print(f"手动执行：`{res.manual_command}`")
+
+
+@app.command()
+def discard(task_id: str) -> None:
+    """丢弃任务并彻底清理隔离 Git Worktree 与临时分支。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=True)
+    engine.discard_task(task_id)
+    console.print(f"[red]已丢弃并清理任务[/red] `{task_id}`")
+
+
+@app.command()
+def report() -> None:
+    """生成并展示今日早安收菜 Markdown 战报。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=True)
+    path = generate_morning_report(engine.db, cfg)
+    console.print(Panel(path.read_text(encoding="utf-8"), title=f"早报已写入 {path}"))
+
+
+@app.command()
+def web(
+    port: int = typer.Option(8765, "--port"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """启动本地 Web 水箱仪表盘与早安收菜台（严格仅绑定 127.0.0.1）。"""
+    cfg = JuicerConfig.load()
+    fastapi_app = create_app(cfg, dry_run=dry_run)
+    console.print(f"🍹 启动本地仪表盘: http://127.0.0.1:{port} (dry_run={dry_run})")
+    uvicorn.run(fastapi_app, host="127.0.0.1", port=port)
+
+
+@app.command()
+def sessions(
+    limit: int = typer.Option(20, "--limit", help="每个来源最多列出的会话数量"),
+) -> None:
+    """列出本机 Codex 桌面端、agy CLI 与 Antigravity 桌面端的最近会话（用于手动选择续跑托管）。"""
+    items = list_external_sessions(limit=limit)
+    if not items:
+        console.print("[yellow]未检测到可用会话。[/yellow]")
+        return
+    table = Table(title="💬 本机最近会话列表（可手动选择托管续跑）")
+    table.add_column("来源", style="cyan")
+    table.add_column("建议池")
+    table.add_column("标题")
+    table.add_column("工作目录")
+    table.add_column("Session ID", style="dim")
+
+    for s in items:
+        table.add_row(
+            s.provider,
+            s.pool_id.value,
+            s.title[:40],
+            (s.cwd or "—")[-32:],
+            s.session_id,
+        )
+    console.print(table)
+
+
+@app.command("watch-add")
+def watch_add(
+    session_id: str = typer.Option(..., "--session", "-s", help="目标会话 ID"),
+    pool: PoolId = typer.Option(PoolId.CODEX_5H, "--pool", help="目标算力池"),
+    provider: Optional[str] = typer.Option(None, "--provider", help="codex | agy_cli | antigravity_desktop"),
+    title: str = typer.Option("未命名会话", "--title", "-t"),
+    cwd: Optional[str] = typer.Option(None, "--cwd"),
+    prompt: str = typer.Option(
+        "额度已重置，请基于当前进度继续完成刚才未完成的任务。",
+        "--prompt",
+        "-p",
+    ),
+    model: Optional[str] = typer.Option(None, "--model"),
+    min_pct: float = typer.Option(15.0, "--min-pct"),
+    max_resumes: int = typer.Option(5, "--max-resumes"),
+    wait_reset: bool = typer.Option(True, "--wait-reset/--immediate"),
+) -> None:
+    """将指定会话加入断点续跑托管队列。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=False)
+    prov = provider or ("codex" if pool == PoolId.CODEX_5H else "agy_cli")
+    watch = engine.create_session_watch(
+        pool_id=pool,
+        provider=prov,
+        session_id=session_id,
+        session_title=title,
+        resume_prompt=prompt,
+        cwd=cwd,
+        model_override=model,
+        min_remaining_pct=min_pct,
+        max_resumes=max_resumes,
+        wait_for_next_reset=wait_reset,
+    )
+    until = watch.wait_until.strftime("%H:%M:%S") if watch.wait_until else "额度达标即触发"
+    console.print(
+        f"[green]✓ 已托管续跑[/green] `{watch.watch_id}` | {watch.pool_id.value} | "
+        f"{watch.session_title} | 预计触发: {until}"
+    )
+
+
+@app.command()
+def watches() -> None:
+    """查看所有会话断点续跑托管队列。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=True)
+    items = engine.db.list_watches(limit=50)
+    if not items:
+        console.print("当前没有托管中的续跑会话。")
+        return
+    table = Table(title="⏳ TokenJuicer 会话断点续跑队列")
+    table.add_column("Watch ID", style="cyan")
+    table.add_column("算力池")
+    table.add_column("会话标题")
+    table.add_column("状态", style="bold")
+    table.add_column("预计触发")
+    table.add_column("续跑次数")
+    table.add_column("备注")
+
+    for w in items:
+        until = w.wait_until.strftime("%m-%d %H:%M") if w.wait_until else "就绪即触发"
+        note = w.last_error or (w.last_output[:45] + "..." if w.last_output else "—")
+        table.add_row(
+            w.watch_id,
+            w.pool_id.value,
+            w.session_title[:28],
+            w.status.value,
+            until,
+            f"{w.resume_count}/{w.max_resumes}",
+            note,
+        )
+    console.print(table)
+
+
+@app.command("watch-tick")
+def watch_tick(
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    watch_id: Optional[str] = typer.Option(None, "--watch-id", help="强制立即执行指定 Watch"),
+) -> None:
+    """检查并触发已到重置时间且水位回血的托管会话。"""
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=dry_run)
+    actions = engine.check_watches(force_watch_id=watch_id)
+    if not actions:
+        console.print("暂无待续跑的会话。")
+        return
+    for a in actions:
+        console.print(a)
+
+
+@app.command("watch-pause")
+def watch_pause(
+    watch_id: str = typer.Argument(..., help="要暂停的 Watch ID"),
+) -> None:
+    """暂停指定托管会话的自动续跑。"""
+    from datetime import datetime
+
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=True)
+    w = engine.db.get_watch(watch_id)
+    if w is None:
+        console.print(f"[red]未找到 Watch[/red] `{watch_id}`")
+        raise typer.Exit(code=1)
+    w.status = WatchStatus.PAUSED
+    w.updated_at = datetime.now().astimezone()
+    engine.db.update_watch(w)
+    console.print(f"[yellow]已暂停续跑[/yellow] `{watch_id}` ({w.session_title})")
+
+
+@app.command("launchd-plist")
+def launchd_plist(
+    write: bool = typer.Option(False, "--write", help="写入 ~/Library/LaunchAgents/com.tokenjuicer.agent.plist"),
+    load: bool = typer.Option(False, "--load", help="写入后立即通过 launchctl 加载生效"),
+) -> None:
+    """输出（或写入并加载）macOS launchd 定时任务配置（每 2 分钟检查一次调度与续跑）。"""
+    uv_bin = shutil.which("uv") or str(Path.home() / ".local" / "bin" / "uv")
+    project_dir = str(Path(__file__).resolve().parents[2])
+    home_dir = str(Path.home())
+    env_path = f"/opt/homebrew/bin:/usr/local/bin:{home_dir}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.tokenjuicer.agent</string>
+  <key>WorkingDirectory</key>
+  <string>{project_dir}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{env_path}</string>
+    <key>HOME</key>
+    <string>{home_dir}</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{uv_bin}</string>
+    <string>run</string>
+    <string>juicer</string>
+    <string>tick</string>
+    <string>--respect-human</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>120</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/tokenjuicer.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/tokenjuicer.err.log</string>
+</dict>
+</plist>
+"""
+    if write or load:
+        target = Path.home() / "Library" / "LaunchAgents" / "com.tokenjuicer.agent.plist"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(plist, encoding="utf-8")
+        console.print(f"[green]已写入[/green] {target}")
+        if load:
+            subprocess.run(["launchctl", "unload", str(target)], capture_output=True, check=False)
+            res = subprocess.run(["launchctl", "load", "-w", str(target)], capture_output=True, text=True, check=False)
+            if res.returncode == 0:
+                console.print("[green]✓ launchd 后台每 2 分钟自动巡检已启用[/green]")
+            else:
+                console.print(f"[yellow]launchctl load 返回 {res.returncode}[/yellow]: {res.stderr.strip()}")
+        else:
+            console.print(f"加载命令：`launchctl load -w {target}`")
+    else:
+        console.print(plist)
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,386 @@
+#import <Cocoa/Cocoa.h>
+#import "TJModels.h"
+#import "TJProbes.h"
+#import "TJPopoverController.h"
+
+@interface TJAppDelegate : NSObject <NSApplicationDelegate, TJPopoverDelegate>
+@property (nonatomic, strong) NSStatusItem *statusItem;
+@property (nonatomic, strong) NSPopover *popover;
+@property (nonatomic, strong) TJPopoverController *popoverController;
+
+@property (nonatomic, strong) NSArray<TJPoolQuota *> *pools;
+@property (nonatomic, strong) NSArray<TJWatchSummary *> *watches;
+@property (nonatomic, assign) BOOL isRefreshing;
+@property (nonatomic, strong, nullable) NSDate *lastUpdated;
+@property (nonatomic, copy, nullable) NSString *actionMessage;
+@property (nonatomic, assign) TJDisplayMode displayMode;
+@property (nonatomic, assign) NSInteger refreshInterval;
+@property (nonatomic, assign) BOOL launchAtLogin;
+@property (nonatomic, strong, nullable) NSTimer *refreshTimer;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lastFiveHourPct;
+@end
+
+@implementation TJAppDelegate
+
+- (NSString *)launchAgentPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents/com.tokenjuicer.menubar.plist"];
+}
+
+- (NSString *)projectPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"project/token-juicer"];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    self.displayMode = (TJDisplayMode)[ud integerForKey:@"tj_display_mode"];
+    NSInteger savedInt = [ud integerForKey:@"tj_refresh_interval"];
+    self.refreshInterval = (savedInt == 60 || savedInt == 180 || savedInt == 300 || savedInt == 900) ? savedInt : 180;
+    self.launchAtLogin = [[NSFileManager defaultManager] fileExistsAtPath:[self launchAgentPath]];
+
+    self.pools = @[
+        [TJPoolQuota placeholderForPoolId:@"codex_5h"],
+        [TJPoolQuota placeholderForPoolId:@"antigravity_gemini"],
+        [TJPoolQuota placeholderForPoolId:@"antigravity_3p"],
+    ];
+    self.watches = TJLoadActiveWatches();
+    self.lastFiveHourPct = [NSMutableDictionary dictionary];
+
+    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *btn = self.statusItem.button;
+    btn.target = self;
+    btn.action = @selector(togglePopover:);
+    btn.imagePosition = NSImageLeft;
+
+    self.popoverController = [[TJPopoverController alloc] init];
+    self.popoverController.delegate = self;
+
+    self.popover = [[NSPopover alloc] init];
+    self.popover.contentViewController = self.popoverController;
+    self.popover.behavior = NSPopoverBehaviorTransient;
+
+    [self updateUI];
+    [self scheduleTimer];
+    [self refreshQuotas];
+}
+
+- (NSString *)statusTitleText {
+    if (self.displayMode == TJDisplayModeBarsOnly) {
+        return @"";
+    }
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (TJPoolQuota *q in self.pools) {
+        NSNumber *pct = [q effectiveFiveHourRemainingPct];
+        NSString *val = pct ? [NSString stringWithFormat:@"%.0f%%", pct.doubleValue] : @"--";
+        if (self.displayMode == TJDisplayModeCompactText) {
+            [parts addObject:[NSString stringWithFormat:@"%@:%@", q.shortLabel, val]];
+        } else {
+            [parts addObject:val];
+        }
+    }
+    return [parts componentsJoinedByString:@" "];
+}
+
+- (void)updateUI {
+    NSStatusBarButton *btn = self.statusItem.button;
+    if (self.displayMode == TJDisplayModeCompactText) {
+        btn.image = nil;
+    } else {
+        btn.image = TJRenderMenuBarMeterIcon(self.pools);
+    }
+
+    NSString *title = [self statusTitleText];
+    if (title.length > 0) {
+        NSFont *font = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+        btn.attributedTitle = [[NSAttributedString alloc] initWithString:(self.displayMode == TJDisplayModeCompactText ? title : [@" " stringByAppendingString:title])
+                                                                attributes:@{NSFontAttributeName: font}];
+    } else {
+        btn.title = @"";
+    }
+
+    [self.popoverController updateWithPools:self.pools
+                                    watches:self.watches ?: @[]
+                                 refreshing:self.isRefreshing
+                                lastUpdated:self.lastUpdated
+                              actionMessage:self.actionMessage
+                                displayMode:self.displayMode
+                            refreshInterval:self.refreshInterval
+                              launchAtLogin:self.launchAtLogin];
+}
+
+- (void)scheduleTimer {
+    [self.refreshTimer invalidate];
+    self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:(NSTimeInterval)self.refreshInterval
+                                                         target:self
+                                                       selector:@selector(refreshQuotas)
+                                                       userInfo:nil
+                                                        repeats:YES];
+}
+
+- (void)refreshQuotas {
+    if (self.isRefreshing) return;
+    self.isRefreshing = YES;
+    [self updateUI];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<TJPoolQuota *> *results = TJProbeAllPools();
+        NSArray<TJWatchSummary *> *watches = TJLoadActiveWatches();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (TJPoolQuota *q in results) {
+                NSNumber *newPct = [q effectiveFiveHourRemainingPct];
+                NSNumber *oldPct = self.lastFiveHourPct[q.poolId];
+                if (oldPct && newPct && oldPct.doubleValue <= 15.0 && newPct.doubleValue >= 50.0) {
+                    [self sendNotificationWithTitle:[NSString stringWithFormat:@"🍹 %@ 5h 额度已重置", q.displayName]
+                                            message:[NSString stringWithFormat:@"当前剩余 %.0f%%，可继续运行任务", newPct.doubleValue]];
+                }
+                if (newPct) {
+                    self.lastFiveHourPct[q.poolId] = newPct;
+                }
+            }
+            self.pools = results;
+            self.watches = watches;
+            self.lastUpdated = [NSDate date];
+            self.isRefreshing = NO;
+            [self updateUI];
+        });
+    });
+}
+
+- (void)togglePopover:(id)sender {
+    if (self.popover.isShown) {
+        [self.popover performClose:sender];
+    } else if (self.statusItem.button) {
+        [self updateUI];
+        [self.popover showRelativeToRect:self.statusItem.button.bounds
+                                  ofView:self.statusItem.button
+                           preferredEdge:NSRectEdgeMinY];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
+
+#pragma mark - TJPopoverDelegate
+
+- (void)popoverDidRequestRefresh {
+    [self refreshQuotas];
+}
+
+- (void)popoverDidChangeDisplayMode:(TJDisplayMode)mode {
+    self.displayMode = mode;
+    [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)mode forKey:@"tj_display_mode"];
+    [self updateUI];
+}
+
+- (void)popoverDidChangeRefreshInterval:(NSInteger)seconds {
+    self.refreshInterval = seconds;
+    [[NSUserDefaults standardUserDefaults] setInteger:seconds forKey:@"tj_refresh_interval"];
+    [self scheduleTimer];
+    [self updateUI];
+}
+
+- (void)popoverDidToggleLaunchAtLogin:(BOOL)enabled {
+    self.launchAtLogin = enabled;
+    NSString *path = [self launchAgentPath];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    if (!enabled) {
+        NSTask *t = [[NSTask alloc] init];
+        t.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+        t.arguments = @[@"unload", path];
+        @try { [t launchAndReturnError:nil]; [t waitUntilExit]; } @catch (NSException *ignored) {}
+        [fm removeItemAtPath:path error:nil];
+        self.actionMessage = @"已关闭登录自启";
+        [self updateUI];
+        return;
+    }
+
+    NSString *execPath = NSBundle.mainBundle.executablePath ?: @"/Applications/TokenJuicer.app/Contents/MacOS/TokenJuicerBar";
+    NSString *plist = [NSString stringWithFormat:
+        @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        @"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        @"<plist version=\"1.0\">\n<dict>\n"
+        @"  <key>Label</key>\n  <string>com.tokenjuicer.menubar</string>\n"
+        @"  <key>ProgramArguments</key>\n  <array>\n    <string>%@</string>\n  </array>\n"
+        @"  <key>RunAtLoad</key>\n  <true/>\n"
+        @"</dict>\n</plist>\n", execPath];
+    [fm createDirectoryAtPath:[path stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+    [plist writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+    NSTask *t = [[NSTask alloc] init];
+    t.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+    t.arguments = @[@"load", @"-w", path];
+    @try { [t launchAndReturnError:nil]; [t waitUntilExit]; } @catch (NSException *ignored) {}
+    self.actionMessage = @"已启用登录自启";
+    [self updateUI];
+}
+
+- (void)popoverDidRequestOpenWeb {
+    NSURL *dashURL = [NSURL URLWithString:@"http://127.0.0.1:8765"];
+    NSURL *probeURL = [NSURL URLWithString:@"http://127.0.0.1:8765/api/watches"];
+    self.actionMessage = @"正在打开本地 Web 仪表盘...";
+    [self updateUI];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        __block BOOL reachable = NO;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [[NSURLSession.sharedSession dataTaskWithURL:probeURL completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            if ([r isKindOfClass:[NSHTTPURLResponse class]] && ((NSHTTPURLResponse *)r).statusCode == 200) {
+                reachable = YES;
+            }
+            dispatch_semaphore_signal(sem);
+        }] resume];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)));
+
+        NSString *uv = TJFindUvBinary();
+        if (!reachable && uv) {
+            NSTask *killOld = [[NSTask alloc] init];
+            killOld.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pkill"];
+            killOld.arguments = @[@"-f", @"juicer web"];
+            @try { [killOld launchAndReturnError:nil]; [killOld waitUntilExit]; } @catch (NSException *ignored) {}
+
+            NSTask *web = [[NSTask alloc] init];
+            web.executableURL = [NSURL fileURLWithPath:uv];
+            web.arguments = @[@"run", @"juicer", @"web"];
+            web.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
+            web.environment = TJEnrichedEnvironment();
+            web.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+            web.standardError = [NSFileHandle fileHandleWithNullDevice];
+            @try { [web launchAndReturnError:nil]; } @catch (NSException *ignored) {}
+            [NSThread sleepForTimeInterval:1.2];
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSWorkspace sharedWorkspace] openURL:dashURL];
+            self.actionMessage = @"已打开 http://127.0.0.1:8765";
+            [self updateUI];
+        });
+    });
+}
+
+- (void)popoverDidRequestRunTick {
+    NSString *uv = TJFindUvBinary();
+    if (!uv) {
+        self.actionMessage = @"未找到 uv 命令";
+        [self updateUI];
+        return;
+    }
+    self.actionMessage = @"正在检查续跑队列...";
+    [self updateUI];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSTask *t = [[NSTask alloc] init];
+        t.executableURL = [NSURL fileURLWithPath:uv];
+        t.arguments = @[@"run", @"juicer", @"watch-tick"];
+        t.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
+        t.environment = TJEnrichedEnvironment();
+        NSPipe *p = [NSPipe pipe];
+        t.standardOutput = p;
+        t.standardError = p;
+        BOOL launched = [t launchAndReturnError:nil];
+        if (launched) [t waitUntilExit];
+        BOOL ok = launched && (t.terminationStatus == 0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.actionMessage = ok ? @"续跑检查完成" : @"续跑检查失败";
+            [self updateUI];
+            [self refreshQuotas];
+        });
+    });
+}
+
+- (void)sendNotificationWithTitle:(NSString *)title message:(NSString *)message {
+    NSString *t = [title stringByReplacingOccurrencesOfString:@"\"" withString:@"'"];
+    NSString *m = [message stringByReplacingOccurrencesOfString:@"\"" withString:@"'"];
+    NSString *script = [NSString stringWithFormat:@"display notification \"%@\" with title \"%@\"", m, t];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+        task.arguments = @[@"-e", script];
+        @try { [task launchAndReturnError:nil]; } @catch (NSException *ignored) {}
+    });
+}
+
+- (void)popoverDidRequestRunWatchNow:(NSString *)watchId {
+    NSString *uv = TJFindUvBinary();
+    if (!uv) {
+        self.actionMessage = @"未找到 uv 命令";
+        [self updateUI];
+        return;
+    }
+    self.actionMessage = [NSString stringWithFormat:@"正在立即续跑 %@...", watchId];
+    [self updateUI];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSTask *t = [[NSTask alloc] init];
+        t.executableURL = [NSURL fileURLWithPath:uv];
+        t.arguments = @[@"run", @"juicer", @"watch-tick", @"--watch-id", watchId];
+        t.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
+        t.environment = TJEnrichedEnvironment();
+        NSPipe *p = [NSPipe pipe];
+        t.standardOutput = p;
+        t.standardError = p;
+        BOOL launched = [t launchAndReturnError:nil];
+        if (launched) [t waitUntilExit];
+        BOOL ok = launched && (t.terminationStatus == 0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.actionMessage = ok ? @"立即续跑已执行" : @"立即续跑失败";
+            [self updateUI];
+            [self refreshQuotas];
+        });
+    });
+}
+
+- (void)popoverDidRequestPauseWatch:(NSString *)watchId {
+    NSString *uv = TJFindUvBinary();
+    if (!uv) {
+        self.actionMessage = @"未找到 uv 命令";
+        [self updateUI];
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSTask *t = [[NSTask alloc] init];
+        t.executableURL = [NSURL fileURLWithPath:uv];
+        t.arguments = @[@"run", @"juicer", @"watch-pause", watchId];
+        t.currentDirectoryURL = [NSURL fileURLWithPath:[self projectPath]];
+        t.environment = TJEnrichedEnvironment();
+        BOOL launched = [t launchAndReturnError:nil];
+        if (launched) [t waitUntilExit];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.actionMessage = @"已暂停该会话托管";
+            self.watches = TJLoadActiveWatches();
+            [self updateUI];
+        });
+    });
+}
+
+- (void)popoverDidRequestQuit {
+    [NSApp terminate:nil];
+}
+
+@end
+
+int main(int argc, const char * argv[]) {
+    @autoreleasepool {
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--probe-once") == 0) {
+                NSArray<TJPoolQuota *> *quotas = TJProbeAllPools();
+                NSMutableArray *arr = [NSMutableArray array];
+                for (TJPoolQuota *q in quotas) {
+                    [arr addObject:[q toDictionary]];
+                }
+                NSData *json = [NSJSONSerialization dataWithJSONObject:arr
+                                                               options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
+                                                                 error:nil];
+                if (json) {
+                    NSString *str = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+                    printf("%s\n", str.UTF8String);
+                }
+                return 0;
+            }
+        }
+
+        NSApplication *app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        TJAppDelegate *delegate = [[TJAppDelegate alloc] init];
+        app.delegate = delegate;
+        [app run];
+    }
+    return 0;
+}

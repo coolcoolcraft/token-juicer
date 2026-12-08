@@ -1,0 +1,423 @@
+"""Discovery of existing Codex Desktop, agy CLI, and Antigravity Desktop sessions."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import select
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+import httpx
+
+from token_juicer.discovery import find_agy_binary, find_codex_binary
+from token_juicer.models import ExternalSession, PoolId
+from token_juicer.probes.base import parse_reset_hint
+
+_UUID_RE = re.compile(
+    r"\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b",
+    re.IGNORECASE,
+)
+
+
+def parse_codex_thread_list_page(
+    payload: dict[str, Any], now: datetime
+) -> tuple[list[ExternalSession], Optional[str]]:
+    """Parse JSON-RPC result from `codex app-server` `thread/list`, returning (sessions, nextCursor)."""
+    result = payload.get("result", payload)
+    if not isinstance(result, dict):
+        return [], None
+    items = result.get("data") or result.get("threads") or []
+    if not isinstance(items, list):
+        return [], None
+
+    sessions: list[ExternalSession] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("id") or item.get("sessionId") or "").strip()
+        if not sid:
+            continue
+        title = str(item.get("name") or item.get("preview") or sid).strip()
+        if len(title) > 80:
+            title = title[:77] + "..."
+        updated = parse_reset_hint(
+            item.get("updatedAt") or item.get("recencyAt") or item.get("createdAt"), now
+        )
+        sessions.append(
+            ExternalSession(
+                provider="codex",
+                pool_id=PoolId.CODEX_5H,
+                session_id=sid,
+                title=title,
+                cwd=item.get("cwd"),
+                model=item.get("model"),
+                updated_at=updated,
+                originator=item.get("originator"),
+            )
+        )
+    next_cursor = result.get("nextCursor")
+    return sessions, (str(next_cursor) if next_cursor else None)
+
+
+def parse_codex_thread_list(
+    payload: dict[str, Any], now: datetime
+) -> list[ExternalSession]:
+    """Parse JSON-RPC result from `codex app-server` `thread/list`."""
+    sessions, _ = parse_codex_thread_list_page(payload, now)
+    return sessions
+
+
+def list_codex_sessions_page(
+    limit: int = 10, cursor: Optional[str] = None, timeout: int = 8
+) -> tuple[list[ExternalSession], Optional[str]]:
+    """List recent Codex Desktop / CLI sessions sorted by `updated_at` with cursor pagination."""
+    binary = find_codex_binary()
+    if not binary:
+        return [], None
+    try:
+        proc = subprocess.Popen(
+            [binary, "app-server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+    except OSError:
+        return [], None
+
+    def _send(obj: dict[str, Any]) -> None:
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+
+    now = datetime.now().astimezone()
+    try:
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {"name": "token-juicer", "version": "0.1.0"},
+                    "capabilities": {},
+                },
+            }
+        )
+        deadline = time.monotonic() + timeout
+        sent_list = False
+        while time.monotonic() < deadline and proc.stdout is not None:
+            remaining = max(0.05, min(0.5, deadline - time.monotonic()))
+            readable, _, _ = select.select([proc.stdout], [], [], remaining)
+            if not readable:
+                if proc.poll() is not None:
+                    break
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                break
+            text = line.strip()
+            if not text.startswith("{"):
+                continue
+            try:
+                msg = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("id") == 1 and not sent_list:
+                sent_list = True
+                _send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+                params: dict[str, Any] = {"limit": limit, "sortKey": "updated_at"}
+                if cursor:
+                    params["cursor"] = cursor
+                _send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "thread/list",
+                        "params": params,
+                    }
+                )
+            elif msg.get("id") == 2:
+                items, next_cur = parse_codex_thread_list_page(msg, now)
+                items.sort(
+                    key=lambda s: s.updated_at.timestamp() if s.updated_at else 0.0,
+                    reverse=True,
+                )
+                return items, next_cur
+        return [], None
+    except (OSError, BrokenPipeError):
+        return [], None
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+
+
+def list_codex_sessions(limit: int = 20, timeout: int = 8) -> list[ExternalSession]:
+    """List recent Codex Desktop / CLI sessions via `codex app-server` `thread/list`."""
+    items, _ = list_codex_sessions_page(limit=limit, timeout=timeout)
+    return items
+
+
+def parse_agy_conversations_output(text: str) -> list[ExternalSession]:
+    """Parse lines from `agy conversations list --sort age --limit N`."""
+    sessions: list[ExternalSession] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or "no saved conversations" in line.lower():
+            continue
+        match = _UUID_RE.search(line)
+        if not match:
+            continue
+        sid = match.group(1)
+        cleaned = _UUID_RE.sub("", line).strip(" -|\t")
+        title = cleaned[:80] if cleaned else sid
+        sessions.append(
+            ExternalSession(
+                provider="agy_cli",
+                pool_id=PoolId.ANTIGRAVITY_GEMINI,
+                session_id=sid,
+                title=title,
+                originator="agy CLI",
+            )
+        )
+    return sessions
+
+
+def list_agy_cli_sessions(limit: int = 20, timeout: int = 8) -> list[ExternalSession]:
+    """List saved `agy` CLI conversations."""
+    binary = find_agy_binary()
+    if not binary:
+        return []
+    try:
+        proc = subprocess.run(
+            [binary, "conversations", "list", "--sort", "age", "--limit", str(limit)],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return []
+        return parse_agy_conversations_output(proc.stdout)
+    except (subprocess.TimeoutExpired, OSError):
+        return []
+
+
+def parse_antigravity_conversations_json(
+    payload: dict[str, Any], now: Optional[datetime] = None
+) -> list[ExternalSession]:
+    """Parse JSON from `ConversationService/ListConversations`."""
+    convs = payload.get("conversations") or []
+    if not isinstance(convs, list):
+        return []
+    ts_now = now or datetime.now().astimezone()
+    sessions: list[ExternalSession] = []
+    for c in convs:
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or "").strip()
+        if not cid:
+            continue
+        ann = c.get("annotations") or {}
+        state = c.get("state") or {}
+        title = str(ann.get("title") or state.get("summary") or cid).strip()
+        if len(title) > 80:
+            title = title[:77] + "..."
+        updated = parse_reset_hint(state.get("updateTime"), ts_now)
+        sessions.append(
+            ExternalSession(
+                provider="antigravity_desktop",
+                pool_id=PoolId.ANTIGRAVITY_GEMINI,
+                session_id=cid,
+                title=title,
+                updated_at=updated,
+                originator="Antigravity Desktop",
+            )
+        )
+    return sessions
+
+
+def list_antigravity_brain_sessions(
+    brain_dir: Optional[Path] = None, limit: int = 20
+) -> list[ExternalSession]:
+    """Fallback: scan `~/.gemini/antigravity/brain/<uuid>/` when Local API env is absent."""
+    root = brain_dir or (Path.home() / ".gemini" / "antigravity" / "brain")
+    if not root.is_dir():
+        return []
+
+    tz = datetime.now().astimezone().tzinfo
+    entries: list[tuple[float, ExternalSession]] = []
+    req_re = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
+
+    for sub in root.iterdir():
+        if not sub.is_dir() or not _UUID_RE.fullmatch(sub.name):
+            continue
+        transcript = sub / ".system_generated" / "logs" / "transcript.jsonl"
+        mtime = sub.stat().st_mtime
+        title = sub.name
+        if transcript.is_file():
+            mtime = transcript.stat().st_mtime
+            try:
+                head = transcript.open("r", encoding="utf-8", errors="ignore").read(16384)
+                for line in head.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    content = str(obj.get("content") or "")
+                    m = req_re.search(content)
+                    if m:
+                        candidate = " ".join(m.group(1).split())
+                        if candidate:
+                            title = candidate[:77] + "..." if len(candidate) > 80 else candidate
+                            break
+            except OSError:
+                pass
+
+        entries.append(
+            (
+                mtime,
+                ExternalSession(
+                    provider="antigravity_desktop",
+                    pool_id=PoolId.ANTIGRAVITY_GEMINI,
+                    session_id=sub.name,
+                    title=title,
+                    updated_at=datetime.fromtimestamp(mtime, tz=tz),
+                    originator="Antigravity Desktop (brain)",
+                ),
+            )
+        )
+
+    entries.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in entries[:limit]]
+
+
+def list_antigravity_desktop_sessions(
+    limit: int = 20, timeout: int = 5
+) -> list[ExternalSession]:
+    """List recent Antigravity Desktop conversations via local ConversationService or brain fallback."""
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if addr and csrf:
+        url = f"http://{addr}/product.v1.ConversationService/ListConversations"
+        headers = {
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        }
+        try:
+            with httpx.Client(timeout=float(timeout)) as client:
+                resp = client.post(
+                    url,
+                    headers=headers,
+                    json={"pageSize": min(100, limit), "includeArchived": False},
+                )
+                resp.raise_for_status()
+                items = parse_antigravity_conversations_json(resp.json())
+                if items:
+                    return items
+        except (httpx.HTTPError, ValueError):
+            pass
+    return list_antigravity_brain_sessions(limit=limit)
+
+
+def list_antigravity_sessions_page(
+    limit: int = 10, cursor: Optional[str] = None, timeout: int = 5
+) -> tuple[list[ExternalSession], Optional[str]]:
+    """List Antigravity sessions (Desktop ConversationService or brain fallback + agy CLI) with pagination."""
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if addr and csrf and not (cursor and cursor.isdigit()):
+        url = f"http://{addr}/product.v1.ConversationService/ListConversations"
+        headers = {
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        }
+        body: dict[str, Any] = {"pageSize": min(100, limit), "includeArchived": False}
+        if cursor:
+            body["pageToken"] = cursor
+        try:
+            with httpx.Client(timeout=float(timeout)) as client:
+                resp = client.post(url, headers=headers, json=body)
+                resp.raise_for_status()
+                data = resp.json()
+                items = parse_antigravity_conversations_json(data)
+                if cursor is None:
+                    cli_items = list_agy_cli_sessions(limit=limit)
+                    seen = {s.session_id for s in items}
+                    for c in cli_items:
+                        if c.session_id not in seen:
+                            items.append(c)
+                if items:
+                    items.sort(
+                        key=lambda s: s.updated_at.timestamp() if s.updated_at else 0.0,
+                        reverse=True,
+                    )
+                    nxt = data.get("nextPageToken") or None
+                    return items[:limit], (str(nxt) if nxt else None)
+        except (httpx.HTTPError, ValueError):
+            pass
+
+    all_brain = list_antigravity_brain_sessions(limit=500)
+    if cursor is None:
+        cli_items = list_agy_cli_sessions(limit=limit)
+        seen = {s.session_id for s in all_brain}
+        for c in cli_items:
+            if c.session_id not in seen:
+                all_brain.append(c)
+    offset = int(cursor) if (cursor and cursor.isdigit()) else 0
+    page = all_brain[offset : offset + limit]
+    next_cur = str(offset + limit) if (offset + limit) < len(all_brain) else None
+    return page, next_cur
+
+
+def list_product_sessions(
+    product: str, limit: int = 10, cursor: Optional[str] = None
+) -> dict[str, Any]:
+    """List paginated sessions for a single product (`codex` or `antigravity`)."""
+    prod = product.strip().lower()
+    if prod == "codex":
+        items, next_cur = list_codex_sessions_page(limit=limit, cursor=cursor)
+    elif prod == "antigravity":
+        items, next_cur = list_antigravity_sessions_page(limit=limit, cursor=cursor)
+    else:
+        items, next_cur = [], None
+    return {
+        "sessions": items,
+        "next_cursor": next_cur,
+        "has_more": bool(next_cur),
+    }
+
+
+def list_external_sessions(limit: int = 20) -> list[ExternalSession]:
+    """Aggregate recent sessions from Codex Desktop, agy CLI, and Antigravity Desktop."""
+    items: list[ExternalSession] = []
+    items.extend(list_codex_sessions(limit=limit))
+    items.extend(list_agy_cli_sessions(limit=limit))
+    items.extend(list_antigravity_desktop_sessions(limit=limit))
+
+    def _sort_key(s: ExternalSession) -> float:
+        return s.updated_at.timestamp() if s.updated_at else 0.0
+
+    items.sort(key=_sort_key, reverse=True)
+    return items[: limit * 2]

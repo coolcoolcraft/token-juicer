@@ -1,0 +1,76 @@
+"""2-tier ProbeChain orchestrator: Native CLI/RPC -> Local Ledger."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Callable, Optional
+
+from token_juicer.db import JuicerDB
+from token_juicer.models import PoolId
+from token_juicer.probes.base import ProbeReading
+from token_juicer.probes.native_cli import probe_agy_cli, probe_codex_rpc
+
+
+class ProbeChain:
+    """Fetches real quota telemetry via L1 (native CLI/RPC) -> L2 (local SQLite ledger)."""
+
+    def __init__(
+        self,
+        codex_rpc_fn: Callable[[datetime], Optional[ProbeReading]] = probe_codex_rpc,
+        agy_cli_fn: Callable[[datetime], list[ProbeReading]] = probe_agy_cli,
+    ) -> None:
+        self._codex_rpc_fn = codex_rpc_fn
+        self._agy_cli_fn = agy_cli_fn
+
+    def collect(self, now: datetime) -> list[ProbeReading]:
+        readings_by_pool: dict[PoolId, ProbeReading] = {}
+
+        # L1: Native CLI / JSON-RPC probes for all 5h x 7d pools
+        codex_r = self._codex_rpc_fn(now)
+        if codex_r is not None:
+            readings_by_pool[PoolId.CODEX_5H] = codex_r
+
+        for agy_r in self._agy_cli_fn(now):
+            readings_by_pool[agy_r.pool_id] = agy_r
+
+        return list(readings_by_pool.values())
+
+    def sync_pools(self, db: JuicerDB, now: Optional[datetime] = None) -> list[ProbeReading]:
+        ts = now or datetime.now().astimezone()
+        readings = self.collect(ts)
+
+        for r in readings:
+            pool = db.get_pool(r.pool_id)
+            if pool is None:
+                continue
+            if r.primary_used_pct is not None:
+                pool.window_used_units = round(
+                    pool.window_capacity_units * (r.primary_used_pct / 100.0), 3
+                )
+            if r.primary_reset_at is not None:
+                pool.window_reset_at = r.primary_reset_at
+                if pool.window_type == "5h":
+                    pool.window_started_at = r.primary_reset_at - timedelta(hours=5)
+            if r.secondary_used_pct is not None and pool.weekly_capacity_units:
+                pool.weekly_used_units = round(
+                    pool.weekly_capacity_units * (r.secondary_used_pct / 100.0), 3
+                )
+            if r.secondary_reset_at is not None:
+                pool.weekly_reset_at = r.secondary_reset_at
+            if r.model_groups:
+                pool.model_groups = r.model_groups
+            pool.probe_source = r.source
+            pool.last_probed_at = ts
+            pool.updated_at = ts
+            db.update_pool(pool)
+            db.log_event(
+                event_type="probe_sync",
+                message=(
+                    f"[{r.source}] primary={r.primary_used_pct}% "
+                    f"weekly={r.secondary_used_pct}% groups={r.model_groups}"
+                ),
+                pool_id=r.pool_id,
+                now=ts,
+            )
+
+        return readings

@@ -1,0 +1,187 @@
+"""Domain models for TokenJuicer."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+class PoolId(str, Enum):
+    CODEX_5H = "codex_5h"
+    ANTIGRAVITY_GEMINI = "antigravity_gemini"
+    ANTIGRAVITY_3P = "antigravity_3p"
+
+
+class RecipeType(str, Enum):
+    CROSS_REVIEW = "cross_review"
+    DUAL_PROTOTYPE = "dual_prototype"
+    UNIT_TEST_GEN = "unit_test_gen"
+    KNOWLEDGE_REFINERY = "knowledge_refinery"
+    PRIMER_PING = "primer_ping"
+    CUSTOM = "custom"
+
+
+class TaskPriority(int, Enum):
+    P1_PRESTAGE = 1
+    P2_EVERGREEN = 2
+    P3_FILLER = 3
+
+
+class TaskStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    HARVEST_READY = "harvest_ready"
+    HARVESTED = "harvested"
+    DISCARDED = "discarded"
+    FAILED = "failed"
+    DEFERRED = "deferred"
+
+
+class PoolDecision(str, Enum):
+    PRIMER = "PRIMER"
+    SPRINT = "SPRINT"
+    NIGHT_RUN = "NIGHT_RUN"
+    IDLE_FILL = "IDLE_FILL"
+    RESERVED_FOR_HUMAN = "RESERVED_FOR_HUMAN"
+    HUMAN_ACTIVE_YIELD = "HUMAN_ACTIVE_YIELD"
+    WEEKLY_THROTTLED = "WEEKLY_THROTTLED"
+    WEEKLY_HARD_STOP = "WEEKLY_HARD_STOP"
+    COOLDOWN = "COOLDOWN"
+    EXHAUSTED = "EXHAUSTED"
+
+
+class WeeklyPaceMode(str, Enum):
+    POUR_MODE = "POUR_MODE"
+    NORMAL = "NORMAL"
+    THROTTLE_LIGHT = "THROTTLE_LIGHT"
+    HARD_STOP = "HARD_STOP"
+
+
+class WatchStatus(str, Enum):
+    WAITING_RESET = "waiting_reset"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    PAUSED = "paused"
+    FAILED = "failed"
+
+
+class ExternalSession(BaseModel):
+    provider: str  # "codex" | "agy_cli" | "antigravity_desktop"
+    pool_id: PoolId
+    session_id: str
+    title: str
+    cwd: Optional[str] = None
+    model: Optional[str] = None
+    updated_at: Optional[datetime] = None
+    originator: Optional[str] = None
+
+
+class SessionWatch(BaseModel):
+    watch_id: str
+    pool_id: PoolId
+    provider: str
+    session_id: str
+    session_title: str
+    cwd: Optional[str] = None
+    model_override: Optional[str] = None
+    resume_prompt: str = "额度已重置，请基于当前进度继续完成刚才未完成的任务。"
+    status: WatchStatus = WatchStatus.WAITING_RESET
+    min_remaining_pct: float = 15.0
+    auto_repeat_on_limit: bool = True
+    max_resumes: int = 5
+    resume_count: int = 0
+    wait_until: Optional[datetime] = None
+    last_output: Optional[str] = None
+    last_error: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+    last_resumed_at: Optional[datetime] = None
+
+
+class PoolState(BaseModel):
+    pool_id: PoolId
+    display_name: str
+    window_type: str  # "daily" or "5h"
+    window_capacity_units: float
+    window_used_units: float = 0.0
+    window_started_at: Optional[datetime] = None
+    window_reset_at: Optional[datetime] = None
+    weekly_capacity_units: Optional[float] = None
+    weekly_used_units: float = 0.0
+    weekly_reset_at: Optional[datetime] = None
+    cooldown_until: Optional[datetime] = None
+    last_primer_date: Optional[str] = None  # YYYY-MM-DD
+    probe_source: str = "local"  # "codex_rpc" | "agy_cli" | "local"
+    last_probed_at: Optional[datetime] = None
+    model_groups: dict[str, float] = Field(default_factory=dict)
+    updated_at: Optional[datetime] = None
+
+
+class PoolEvaluation(BaseModel):
+    pool_id: PoolId
+    decision: PoolDecision
+    can_execute: bool
+    weekly_pace: WeeklyPaceMode
+    window_remaining_pct: float
+    weekly_remaining_pct: Optional[float] = None
+    seconds_to_window_reset: Optional[int] = None
+    seconds_to_weekly_reset: Optional[int] = None
+    reason: str
+    allow_light_only: bool = False
+    clamped_by_weekly: bool = False
+    probe_source: str = "local"
+    recommended_model_tier: Optional[str] = None
+
+
+class TaskRecord(BaseModel):
+    task_id: str
+    title: str
+    recipe: RecipeType
+    target_pool: PoolId
+    priority: int = TaskPriority.P2_EVERGREEN.value
+    status: TaskStatus = TaskStatus.QUEUED
+    prompt: str
+    repo_path: Optional[str] = None
+    test_cmd: Optional[str] = None
+    model_tier: Optional[str] = None
+    parent_task_id: Optional[str] = None
+    group_id: Optional[str] = None
+    source_path: Optional[str] = None
+    branch_name: Optional[str] = None
+    worktree_path: Optional[str] = None
+    test_passed: Optional[bool] = None
+    test_output: Optional[str] = None
+    diff_summary: Optional[str] = None
+    output_path: Optional[str] = None
+    output_preview: Optional[str] = None
+    error_message: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+
+class RunRecord(BaseModel):
+    run_id: str
+    task_id: str
+    pool_id: PoolId
+    driver_name: str
+    model_used: str
+    status: str  # "success" | "rate_limited" | "failed" | "timeout"
+    estimated_units: float = 0.0
+    duration_seconds: float = 0.0
+    rate_limit_reset_at: Optional[datetime] = None
+    raw_excerpt: Optional[str] = None
+    created_at: datetime
+
+
+class SchedulerEvent(BaseModel):
+    event_id: int = 0
+    pool_id: Optional[PoolId] = None
+    task_id: Optional[str] = None
+    event_type: str
+    message: str
+    created_at: datetime = Field(default_factory=datetime.now)
