@@ -1,42 +1,69 @@
 #import "TJPopoverController.h"
 
 NSImage *TJRenderMenuBarMeterIcon(NSArray<TJPoolQuota *> *pools) {
-    NSSize size = NSMakeSize(20.0, 16.0);
+    NSSize size = NSMakeSize(18.0, 18.0);
     NSImage *image = [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
-        NSArray<NSString *> *order = @[@"codex_5h", @"antigravity_gemini", @"antigravity_3p"];
-        CGFloat barWidth = 4.2;
-        CGFloat spacing = 2.0;
-        CGFloat totalWidth = barWidth * 3.0 + spacing * 2.0;
-        CGFloat startX = (size.width - totalWidth) / 2.0;
-        CGFloat barHeight = 12.0;
-        CGFloat startY = (size.height - barHeight) / 2.0;
-
-        for (NSUInteger i = 0; i < order.count; i++) {
-            NSString *pid = order[i];
-            CGFloat x = startX + (CGFloat)i * (barWidth + spacing);
-            NSRect outer = NSMakeRect(x, startY, barWidth, barHeight);
-            NSBezierPath *outerPath = [NSBezierPath bezierPathWithRoundedRect:outer xRadius:1.3 yRadius:1.3];
-            [[NSColor.blackColor colorWithAlphaComponent:0.45] setStroke];
-            outerPath.lineWidth = 1.0;
-            [outerPath stroke];
-
-            TJPoolQuota *found = nil;
-            for (TJPoolQuota *q in pools) {
-                if ([q.poolId isEqualToString:pid]) {
-                    found = q;
-                    break;
-                }
-            }
-            NSNumber *pct = [found effectiveFiveHourRemainingPct];
+        // Compute average effective 5h quota across available pools for liquid level
+        double totalPct = 0.0;
+        NSInteger count = 0;
+        for (TJPoolQuota *q in pools) {
+            NSNumber *pct = [q effectiveFiveHourRemainingPct];
             if (pct) {
-                double frac = MAX(0.0, MIN(1.0, pct.doubleValue / 100.0));
-                CGFloat fillH = MAX(1.5, (barHeight - 2.0) * (CGFloat)frac);
-                NSRect fillRect = NSMakeRect(x + 1.0, startY + 1.0, barWidth - 2.0, fillH);
-                NSBezierPath *fillPath = [NSBezierPath bezierPathWithRoundedRect:fillRect xRadius:0.7 yRadius:0.7];
-                [[NSColor.blackColor colorWithAlphaComponent:(pct.doubleValue <= 0.0 ? 0.3 : 1.0)] setFill];
-                [fillPath fill];
+                totalPct += MAX(0.0, MIN(100.0, pct.doubleValue));
+                count++;
             }
         }
+        double avgFrac = (count > 0) ? (totalPct / (count * 100.0)) : 0.65;
+
+        [[NSColor blackColor] setStroke];
+        [[NSColor blackColor] setFill];
+
+        // Straw extending from inside the glass to top-right
+        NSBezierPath *straw = [NSBezierPath bezierPath];
+        straw.lineWidth = 1.4;
+        straw.lineCapStyle = NSLineCapStyleRound;
+        straw.lineJoinStyle = NSLineJoinStyleRound;
+        [straw moveToPoint:NSMakePoint(9.6, 10.6)];
+        [straw lineToPoint:NSMakePoint(12.8, 15.8)];
+        [straw lineToPoint:NSMakePoint(15.2, 16.0)];
+        [straw stroke];
+
+        // Cocktail / juice glass bowl outline
+        CGFloat cx = 8.6;
+        CGFloat apexY = 7.0;
+        CGFloat rimY = 13.6;
+        CGFloat halfRimW = 5.8;
+        NSBezierPath *bowl = [NSBezierPath bezierPath];
+        bowl.lineWidth = 1.5;
+        bowl.lineCapStyle = NSLineCapStyleRound;
+        bowl.lineJoinStyle = NSLineJoinStyleRound;
+        [bowl moveToPoint:NSMakePoint(cx - halfRimW, rimY)];
+        [bowl lineToPoint:NSMakePoint(cx, apexY)];
+        [bowl lineToPoint:NSMakePoint(cx + halfRimW, rimY)];
+        [bowl closePath];
+        [bowl stroke];
+
+        // Liquid fill inside bowl (always visible, scales smoothly with quota)
+        CGFloat fillFrac = 0.42 + 0.44 * (CGFloat)avgFrac;
+        CGFloat liquidY = apexY + (rimY - apexY) * fillFrac;
+        CGFloat halfLiquidW = MAX(1.2, halfRimW * fillFrac - 0.85);
+        NSBezierPath *liquid = [NSBezierPath bezierPath];
+        [liquid moveToPoint:NSMakePoint(cx, apexY + 0.8)];
+        [liquid lineToPoint:NSMakePoint(cx - halfLiquidW, liquidY)];
+        [liquid lineToPoint:NSMakePoint(cx + halfLiquidW, liquidY)];
+        [liquid closePath];
+        [liquid fill];
+
+        // Stem and base
+        NSBezierPath *stem = [NSBezierPath bezierPath];
+        stem.lineWidth = 1.5;
+        stem.lineCapStyle = NSLineCapStyleRound;
+        [stem moveToPoint:NSMakePoint(cx, apexY)];
+        [stem lineToPoint:NSMakePoint(cx, 2.2)];
+        [stem moveToPoint:NSMakePoint(cx - 3.3, 2.2)];
+        [stem lineToPoint:NSMakePoint(cx + 3.3, 2.2)];
+        [stem stroke];
+
         return YES;
     }];
     image.template = YES;
@@ -302,7 +329,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     header.translatesAutoresizingMaskIntoConstraints = NO;
     NSTextField *emoji = TJMakeLabel(@"🍹", 20, NSFontWeightRegular, [NSColor labelColor]);
     NSTextField *title = TJMakeLabel(@"TokenJuicer", 14, NSFontWeightBold, [NSColor labelColor]);
-    _updatedLabel = TJMakeLabel(@"正在同步双订三池...", 10.5, NSFontWeightRegular, [NSColor secondaryLabelColor]);
+    _updatedLabel = TJMakeLabel(@"正在同步...", 10.5, NSFontWeightRegular, [NSColor secondaryLabelColor]);
     _refreshBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"arrow.clockwise" accessibilityDescription:@"刷新"]
                                      target:self
                                      action:@selector(onRefresh:)];
@@ -387,7 +414,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     // Settings rows
     _displayPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     _displayPopup.controlSize = NSControlSizeSmall;
-    [_displayPopup addItemsWithTitles:@[@"柱状图 + 百分比", @"仅柱状图标", @"紧凑文字"]];
+    [_displayPopup addItemsWithTitles:@[@"图标 + 百分比", @"仅图标", @"紧凑文字"]];
     _displayPopup.target = self;
     _displayPopup.action = @selector(onDisplayChanged:);
 
@@ -529,9 +556,9 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     if (lastUpdated) {
         NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
         fmt.dateFormat = @"HH:mm:ss";
-        self.updatedLabel.stringValue = [NSString stringWithFormat:@"双订三池实时监控 · 更新于 %@", [fmt stringFromDate:lastUpdated]];
+        self.updatedLabel.stringValue = [NSString stringWithFormat:@"更新于 %@", [fmt stringFromDate:lastUpdated]];
     } else {
-        self.updatedLabel.stringValue = @"正在同步双订三池...";
+        self.updatedLabel.stringValue = @"正在同步...";
     }
 
     if (actionMessage.length > 0) {
