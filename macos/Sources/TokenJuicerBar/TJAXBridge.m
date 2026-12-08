@@ -1,6 +1,7 @@
 #import "TJAXBridge.h"
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <sqlite3.h>
 
 static NSString *TJAXString(AXUIElementRef el, CFStringRef attr) {
     CFTypeRef val = NULL;
@@ -49,6 +50,9 @@ static void TJWalkAX(AXUIElementRef el, int depth, int *visited, NSMutableArray<
     if (depth > 48 || *visited > 20000 || hits.count >= 160) return;
     (*visited)++;
     NSString *role = TJAXString(el, kAXRoleAttribute);
+    if (depth > 0 && ([role isEqualToString:@"AXApplication"] || [role isEqualToString:@"AXMenuBar"] || [role isEqualToString:@"AXMenu"])) {
+        return;
+    }
     NSString *subrole = TJAXString(el, kAXSubroleAttribute);
     NSString *title = TJAXString(el, kAXTitleAttribute);
     NSString *desc = TJAXString(el, kAXDescriptionAttribute);
@@ -93,8 +97,17 @@ static void TJWalkAX(AXUIElementRef el, int depth, int *visited, NSMutableArray<
         }
         NSString *tShort = title.length > 40 ? [[title substringToIndex:37] stringByAppendingString:@"..."] : title;
         NSString *dShort = desc.length > 40 ? [[desc substringToIndex:37] stringByAppendingString:@"..."] : desc;
-        [hits addObject:[NSString stringWithFormat:@"  d=%d role=%@ sub=%@ title='%@' desc='%@' ph='%@' dom='%@' edit=%d set=%d acts=[%@]",
-                         depth, role, subrole, tShort, dShort, ph, domId, editable ? 1 : 0, settable ? 1 : 0, acts]];
+        NSString *axUrl = @"";
+        if ([role isEqualToString:@"AXWebArea"]) {
+            CFTypeRef u = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &u) == kAXErrorSuccess && u) {
+                if (CFGetTypeID(u) == CFURLGetTypeID()) axUrl = [((__bridge NSURL *)u) absoluteString] ?: @"";
+                else if (CFGetTypeID(u) == CFStringGetTypeID()) axUrl = [(__bridge NSString *)u copy];
+                CFRelease(u);
+            }
+        }
+        [hits addObject:[NSString stringWithFormat:@"  d=%d role=%@ sub=%@ title='%@' desc='%@' ph='%@' dom='%@' url='%@' edit=%d set=%d acts=[%@]",
+                         depth, role, subrole, tShort, dShort, ph, domId, axUrl, editable ? 1 : 0, settable ? 1 : 0, acts]];
     }
     CFTypeRef children = NULL;
     if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &children) == kAXErrorSuccess && children) {
@@ -190,6 +203,56 @@ static AXUIElementRef TJFindButtonMatching(AXUIElementRef el, int depth, int *vi
     return NULL;
 }
 
+static BOOL TJIsScreenLockedOrAsleep(void) {
+    if (CGDisplayIsAsleep(CGMainDisplayID())) {
+        return YES;
+    }
+    CFDictionaryRef sess = CGSessionCopyCurrentDictionary();
+    if (sess) {
+        BOOL locked = NO;
+        CFTypeRef lockedVal = CFDictionaryGetValue(sess, CFSTR("CGSSessionScreenIsLocked"));
+        if (lockedVal && CFGetTypeID(lockedVal) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)lockedVal)) {
+            locked = YES;
+        }
+        CFTypeRef onConsole = CFDictionaryGetValue(sess, CFSTR("kCGSessionOnConsoleKey"));
+        if (onConsole && CFGetTypeID(onConsole) == CFBooleanGetTypeID() && !CFBooleanGetValue((CFBooleanRef)onConsole)) {
+            locked = YES;
+        }
+        CFRelease(sess);
+        if (locked) return YES;
+    }
+    return NO;
+}
+
+static NSString * _Nullable TJReadCodexActiveSessionId(void) {
+    NSString *dbPath = [NSHomeDirectory() stringByAppendingPathComponent:@".codex/.codex-global-state.sqlite"];
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || !db) {
+        if (db) sqlite3_close(db);
+        return nil;
+    }
+    sqlite3_stmt *stmt = NULL;
+    NSString *result = nil;
+    const char *sql = "SELECT value FROM settings WHERE key = 'desktop-last-route-v1' LIMIT 1;";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char *txt = sqlite3_column_text(stmt, 0);
+            if (txt) {
+                NSString *raw = [NSString stringWithUTF8String:(const char *)txt];
+                // Value looks like "\"/local/01a1e8a8-17dd-7713-b9fc-071a72ea736b\""
+                NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" options:0 error:nil];
+                NSTextCheckingResult *m = [re firstMatchInString:raw options:0 range:NSMakeRange(0, raw.length)];
+                if (m) {
+                    result = [[raw substringWithRange:m.range] lowercaseString];
+                }
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    return result;
+}
+
 static NSString *TJPrefixBeforeEllipsis(NSString *s) {
     NSRange r3 = [s rangeOfString:@"..."];
     NSRange ru = [s rangeOfString:@"…"];
@@ -202,19 +265,30 @@ static NSString *TJPrefixBeforeEllipsis(NSString *s) {
     return nil;
 }
 
-static BOOL TJTitleMatches(NSString *candidate, NSString *target) {
+static NSString *TJNormalizeCandidateTitle(NSString *candidate, NSString *bundleId) {
     NSString *c = [candidate stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([bundleId isEqualToString:@"com.google.antigravity"]) {
+        // Window titles look like "<SessionTitle> - <Workspace> - Antigravity" or "<SessionTitle> (SSH: ...)"
+        NSRange dashRange = [c rangeOfString:@" - "];
+        if (dashRange.location != NSNotFound && dashRange.location > 0) {
+            c = [[c substringToIndex:dashRange.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        }
+    }
+    return c;
+}
+
+static BOOL TJTitleMatches(NSString *candidate, NSString *target, NSString *bundleId) {
+    NSString *c = TJNormalizeCandidateTitle(candidate, bundleId);
     NSString *t = [target stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (c.length == 0 || t.length == 0) return NO;
-    if ([c isEqualToString:t] || [c hasPrefix:t]) return YES;
-    if (t.length >= 4 && [c containsString:t]) return YES;
-    if (c.length >= 8 && [t containsString:c]) return YES;
+    if ([c isEqualToString:t]) return YES;
 
+    // Only allow prefix matching when an ellipsis truncation marker is actually present
     NSString *tPre = TJPrefixBeforeEllipsis(t);
-    if (tPre && ([c hasPrefix:tPre] || [c containsString:tPre])) return YES;
+    if (tPre && [c hasPrefix:tPre]) return YES;
 
     NSString *cPre = TJPrefixBeforeEllipsis(c);
-    if (cPre && ([t hasPrefix:cPre] || [t containsString:cPre])) return YES;
+    if (cPre && [t hasPrefix:cPre]) return YES;
 
     return NO;
 }
@@ -229,7 +303,7 @@ static AXUIElementRef TJFindSidebarSessionElement(AXUIElementRef el, int depth, 
     if ([bundleId isEqualToString:@"com.openai.codex"]) {
         if ([role isEqualToString:@"AXButton"] && depth >= 16) {
             if (![title isEqualToString:@"取消置顶聊天"] && ![title isEqualToString:@"置顶聊天"] && ![title isEqualToString:@"归档聊天"]) {
-                if (TJTitleMatches(title, targetTitle) || TJTitleMatches(desc, targetTitle)) {
+                if (TJTitleMatches(title, targetTitle, bundleId) || TJTitleMatches(desc, targetTitle, bundleId)) {
                     CFRetain(el);
                     return el;
                 }
@@ -237,7 +311,7 @@ static AXUIElementRef TJFindSidebarSessionElement(AXUIElementRef el, int depth, 
         }
     } else {
         if ([role isEqualToString:@"AXStaticText"] && depth >= 22 && depth <= 34) {
-            if (TJTitleMatches(title, targetTitle)) {
+            if (TJTitleMatches(title, targetTitle, bundleId)) {
                 if (TJElementHasAction(el, @"AXPress")) {
                     CFRetain(el);
                     return el;
@@ -268,13 +342,15 @@ static AXUIElementRef TJFindSidebarSessionElement(AXUIElementRef el, int depth, 
     return NULL;
 }
 
-static AXUIElementRef TJFindWindowMatching(CFArrayRef wins, NSString *targetTitle, NSString **matchedWinTitle) {
+static AXUIElementRef TJFindWindowMatching(CFArrayRef wins, NSString *targetTitle, NSString *bundleId, NSString **matchedWinTitle) {
     CFIndex wc = CFArrayGetCount(wins);
     for (CFIndex w = 0; w < wc; w++) {
         AXUIElementRef win = (AXUIElementRef)CFArrayGetValueAtIndex(wins, w);
+        NSString *role = TJAXString(win, kAXRoleAttribute);
+        if (![role isEqualToString:@"AXWindow"]) continue;
         NSString *wt = TJAXString(win, kAXTitleAttribute);
         if (wt.length == 0) continue;
-        if (targetTitle.length > 0 && TJTitleMatches(wt, targetTitle)) {
+        if (targetTitle.length > 0 && TJTitleMatches(wt, targetTitle, bundleId)) {
             if (matchedWinTitle) *matchedWinTitle = wt;
             CFRetain(win);
             return win;
@@ -287,6 +363,8 @@ static AXUIElementRef TJFirstStandardWindow(CFArrayRef wins, NSString **winTitle
     CFIndex wc = CFArrayGetCount(wins);
     for (CFIndex w = 0; w < wc; w++) {
         AXUIElementRef win = (AXUIElementRef)CFArrayGetValueAtIndex(wins, w);
+        NSString *role = TJAXString(win, kAXRoleAttribute);
+        if (![role isEqualToString:@"AXWindow"]) continue;
         NSString *sub = TJAXString(win, kAXSubroleAttribute);
         NSString *wt = TJAXString(win, kAXTitleAttribute);
         if (wt.length > 0 && ([sub isEqualToString:@"AXStandardWindow"] || sub.length == 0)) {
@@ -336,12 +414,22 @@ int TJRunAXSendFromFile(NSString *jsonPath) {
     }
 
     NSString *bundleId = [req[@"bundle_id"] isKindOfClass:[NSString class]] ? req[@"bundle_id"] : @"";
+    NSString *sessionId = [req[@"session_id"] isKindOfClass:[NSString class]] ? [req[@"session_id"] lowercaseString] : @"";
     NSString *sessionTitle = [req[@"session_title"] isKindOfClass:[NSString class]] ? req[@"session_title"] : @"";
     NSString *prompt = [req[@"prompt"] isKindOfClass:[NSString class]] ? req[@"prompt"] : @"";
     BOOL drySend = [req[@"dry_send"] boolValue];
 
     if (bundleId.length == 0 || prompt.length == 0) {
         TJPrintJSONResult(@{@"ok": @NO, @"error": @"缺少 bundle_id 或 prompt"});
+        return 1;
+    }
+
+    if (TJIsScreenLockedOrAsleep()) {
+        TJPrintJSONResult(@{
+            @"ok": @NO,
+            @"screen_locked": @YES,
+            @"error": @"屏幕处于熄灭或锁屏状态，桌面 UI 无法激活，将自动转交无头续跑通道"
+        });
         return 1;
     }
 
@@ -378,18 +466,43 @@ int TJRunAXSendFromFile(NSString *jsonPath) {
     CFTypeRef winsRef = NULL;
     if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsRef) != kAXErrorSuccess || !winsRef) {
         CFRelease(appEl);
-        TJPrintJSONResult(@{@"ok": @NO, @"error": @"无法读取桌面端窗口列表"});
+        TJPrintJSONResult(@{@"ok": @NO, @"screen_locked": @YES, @"error": @"无法读取桌面端窗口列表（可能已锁屏）"});
         return 1;
     }
 
-    NSString *matchedWinTitle = @"";
-    AXUIElementRef targetWin = TJFindWindowMatching((CFArrayRef)winsRef, sessionTitle, &matchedWinTitle);
-    BOOL switchedSidebar = NO;
+    NSString *anyStdTitle = @"";
+    AXUIElementRef anyStd = TJFirstStandardWindow((CFArrayRef)winsRef, &anyStdTitle);
+    if (!anyStd) {
+        CFRelease(winsRef);
+        CFRelease(appEl);
+        TJPrintJSONResult(@{
+            @"ok": @NO,
+            @"screen_locked": @YES,
+            @"error": @"未检测到桌面端可见窗口（可能处于锁屏/熄屏状态），自动转交无头续跑通道"
+        });
+        return 1;
+    }
+    CFRelease(anyStd);
 
+    NSString *matchedWinTitle = @"";
+    AXUIElementRef targetWin = TJFindWindowMatching((CFArrayRef)winsRef, sessionTitle, bundleId, &matchedWinTitle);
+
+    // If Codex is open on a thread whose title matches, also double-check desktop-last-route-v1 against session_id
+    if (targetWin && [bundleId isEqualToString:@"com.openai.codex"] && sessionId.length > 0) {
+        NSString *activeSid = TJReadCodexActiveSessionId();
+        if (activeSid.length > 0 && ![activeSid isEqualToString:sessionId]) {
+            CFRelease(targetWin);
+            targetWin = NULL;
+            matchedWinTitle = @"";
+        }
+    }
+
+    BOOL switchedSidebar = NO;
     if (!targetWin && sessionTitle.length > 0) {
         CFIndex wc = CFArrayGetCount((CFArrayRef)winsRef);
         for (CFIndex w = 0; w < wc && !targetWin; w++) {
             AXUIElementRef win = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)winsRef, w);
+            if (![TJAXString(win, kAXRoleAttribute) isEqualToString:@"AXWindow"]) continue;
             if (TJAXString(win, kAXTitleAttribute).length == 0) continue;
             int sv = 0;
             AXUIElementRef sbBtn = TJFindSidebarSessionElement(win, 0, &sv, bundleId, sessionTitle);
@@ -415,7 +528,7 @@ int TJRunAXSendFromFile(NSString *jsonPath) {
                 CFRelease(winsRef);
                 winsRef = NULL;
                 if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
-                    targetWin = TJFindWindowMatching((CFArrayRef)winsRef, sessionTitle, &matchedWinTitle);
+                    targetWin = TJFindWindowMatching((CFArrayRef)winsRef, sessionTitle, bundleId, &matchedWinTitle);
                     if (!targetWin) {
                         targetWin = TJFirstStandardWindow((CFArrayRef)winsRef, &matchedWinTitle);
                     }
@@ -431,27 +544,43 @@ int TJRunAXSendFromFile(NSString *jsonPath) {
         }
     }
 
-    if (!targetWin && winsRef) {
-        targetWin = TJFirstStandardWindow((CFArrayRef)winsRef, &matchedWinTitle);
-        if (sessionTitle.length > 0 && targetWin) {
-            // Do not blindly inject into an unrelated conversation when target wasn't matched
-            CFRelease(targetWin);
-            CFRelease(winsRef);
-            CFRelease(appEl);
-            TJPrintJSONResult(@{
-                @"ok": @NO,
-                @"session_not_found": @YES,
-                @"error": [NSString stringWithFormat:@"未在桌面端窗口或侧边栏找到会话「%@」", sessionTitle]
-            });
-            return 1;
-        }
-    }
-
     if (!targetWin) {
         if (winsRef) CFRelease(winsRef);
         CFRelease(appEl);
-        TJPrintJSONResult(@{@"ok": @NO, @"error": @"桌面端没有可用窗口"});
+        TJPrintJSONResult(@{
+            @"ok": @NO,
+            @"session_not_found": @YES,
+            @"error": [NSString stringWithFormat:@"未在桌面端窗口或侧边栏精确匹配到会话「%@」", sessionTitle]
+        });
         return 1;
+    }
+
+    // Hard session_id verification for Codex Desktop before sending
+    NSString *verifiedSessionId = @"";
+    if ([bundleId isEqualToString:@"com.openai.codex"] && sessionId.length > 0) {
+        for (int k = 0; k < 6; k++) {
+            NSString *curSid = TJReadCodexActiveSessionId();
+            if (curSid.length > 0) {
+                verifiedSessionId = curSid;
+                if ([curSid isEqualToString:sessionId]) break;
+            }
+            [NSThread sleepForTimeInterval:0.25];
+        }
+        if (verifiedSessionId.length > 0 && ![verifiedSessionId isEqualToString:sessionId]) {
+            CFRelease(targetWin);
+            if (winsRef) CFRelease(winsRef);
+            CFRelease(appEl);
+            TJPrintJSONResult(@{
+                @"ok": @NO,
+                @"session_mismatch": @YES,
+                @"expected_session_id": sessionId,
+                @"actual_session_id": verifiedSessionId,
+                @"error": [NSString stringWithFormat:@"会话 ID 校验不匹配（目标 %@，当前桌面停留在 %@），已中止发送防误发",
+                           [sessionId substringToIndex:MIN((NSUInteger)8, sessionId.length)],
+                           [verifiedSessionId substringToIndex:MIN((NSUInteger)8, verifiedSessionId.length)]]
+            });
+            return 1;
+        }
     }
 
     AXUIElementRef composerBox = NULL;
@@ -561,6 +690,7 @@ int TJRunAXSendFromFile(NSString *jsonPath) {
         @"ok": @YES,
         @"switched_sidebar": @(switchedSidebar),
         @"window_title": matchedWinTitle ?: @"",
+        @"verified_session_id": verifiedSessionId ?: @"",
         @"mode": needSwitch ? @"ax_micro_switch" : @"ax_inline",
         @"dry_send": @(drySend)
     });
@@ -604,10 +734,11 @@ int TJRunAXProbe(void) {
         printf("  windows = %ld\n", (long)wc);
         for (CFIndex w = 0; w < wc; w++) {
             AXUIElementRef win = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)wins, w);
+            NSString *wrole = TJAXString(win, kAXRoleAttribute);
             int visited = 0;
             NSMutableArray<NSString *> *hits = [NSMutableArray array];
             TJWalkAX(win, 0, &visited, hits);
-            printf("  Window[%ld] '%s' (visited=%d, hits=%lu):\n", (long)w, TJAXString(win, kAXTitleAttribute).UTF8String, visited, (unsigned long)hits.count);
+            printf("  Window[%ld] role=%s '%s' (visited=%d, hits=%lu):\n", (long)w, wrole.UTF8String, TJAXString(win, kAXTitleAttribute).UTF8String, visited, (unsigned long)hits.count);
             for (NSString *h in hits) printf("%s\n", h.UTF8String);
         }
         CFRelease(wins);

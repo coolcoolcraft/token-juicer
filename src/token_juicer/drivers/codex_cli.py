@@ -144,6 +144,8 @@ class CodexCLIDriver(BaseDriver):
         model_tier: Optional[str],
     ) -> tuple[Optional[subprocess.CompletedProcess[str]], Optional[DriverResult]]:
         cmd = [binary, "exec", subcommand, "--skip-git-repo-check", "--json"]
+        if subcommand == "fork":
+            cmd.extend(["--thread-source", "vscode"])
         if model_tier:
             cmd.extend(["-m", model_tier])
         cmd.extend([session_id, prompt])
@@ -178,13 +180,20 @@ class CodexCLIDriver(BaseDriver):
         provider: Optional[str] = None,
         session_title: Optional[str] = None,
     ) -> DriverResult:
+        desktop_fallback_reason = ""
         if provider in (None, "codex") and session_title:
-            ax = send_desktop_resume("codex", session_title=session_title, prompt=prompt)
+            ax = send_desktop_resume(
+                "codex",
+                session_title=session_title,
+                prompt=prompt,
+                session_id=session_id,
+            )
             if ax.ok:
                 win_label = ax.window_title or session_title
+                sid_tag = f" · id={ax.verified_session_id[:8]}" if ax.verified_session_id else ""
                 return DriverResult(
                     ok=True,
-                    output=f"已直接向 Codex 桌面端原会话「{win_label}」发送续跑指令（{ax.mode}），请在桌面端查看实时生成进度。",
+                    output=f"已直接向 Codex 桌面端原会话「{win_label}」发送续跑指令（{ax.mode}{sid_tag}），请在桌面端查看实时生成进度。",
                     driver_name="codex_desktop_ax",
                     model_used="desktop",
                     estimated_units=8.0,
@@ -201,7 +210,7 @@ class CodexCLIDriver(BaseDriver):
                     busy=True,
                     raw_stderr=ax.error,
                 )
-            if ax.permission_denied:
+            if ax.permission_denied or ax.session_mismatch:
                 return DriverResult(
                     ok=False,
                     output="",
@@ -210,7 +219,11 @@ class CodexCLIDriver(BaseDriver):
                     exit_code=1,
                     raw_stderr=ax.error,
                 )
-            # Fall through to CLI resume if Desktop isn't running or sidebar item wasn't visible
+            if ax.screen_locked:
+                desktop_fallback_reason = "锁屏/熄屏夜间模式"
+            elif ax.session_not_found:
+                desktop_fallback_reason = "桌面侧栏未展开该会话"
+            # Fall through cleanly to headless CLI resume/fork!
 
         binary = find_codex_binary()
         if not binary:
@@ -245,9 +258,12 @@ class CodexCLIDriver(BaseDriver):
             new_thread_id = parse_codex_jsonl_thread_id(proc.stdout)
             if proc.returncode == 0:
                 short_id = f" ({new_thread_id[:8]})" if new_thread_id else ""
+                prefix = f"[{desktop_fallback_reason}] " if desktop_fallback_reason else ""
                 resume_note = (
-                    f"桌面端未匹配到该会话且原会话存在写锁，已自动 fork 继承上下文续跑{short_id}"
+                    f"{prefix}原会话存在桌面写锁，已通过桌面可见 fork 继承上下文续跑{short_id}"
                 )
+        elif proc.returncode == 0 and desktop_fallback_reason:
+            resume_note = f"[{desktop_fallback_reason}] 已通过无头 CLI 原会话续跑"
 
         is_rl = any(m in combined.lower() for m in RATE_LIMIT_MARKERS) and proc.returncode != 0
         reset_at = parse_rate_limit_reset(combined, datetime.now().astimezone()) if is_rl else None

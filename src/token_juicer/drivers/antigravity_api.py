@@ -302,7 +302,12 @@ class AntigravityAPIDriver(BaseDriver):
             return self._run_agy_json(cmd, cwd, timeout, tier)
 
         if provider in (None, "antigravity_desktop") and session_title:
-            ax = send_desktop_resume("antigravity_desktop", session_title=session_title, prompt=prompt)
+            ax = send_desktop_resume(
+                "antigravity_desktop",
+                session_title=session_title,
+                prompt=prompt,
+                session_id=session_id,
+            )
             if ax.ok:
                 win_label = ax.window_title or session_title
                 return DriverResult(
@@ -324,7 +329,7 @@ class AntigravityAPIDriver(BaseDriver):
                     busy=True,
                     raw_stderr=ax.error,
                 )
-            if ax.permission_denied:
+            if ax.permission_denied or ax.session_mismatch:
                 return DriverResult(
                     ok=False,
                     output="",
@@ -333,6 +338,7 @@ class AntigravityAPIDriver(BaseDriver):
                     exit_code=1,
                     raw_stderr=ax.error,
                 )
+            # If screen_locked / not_running / session_not_found -> fall through to headless transcript + agy -p
 
         context_excerpt = extract_antigravity_transcript_context(session_id)
         if context_excerpt:

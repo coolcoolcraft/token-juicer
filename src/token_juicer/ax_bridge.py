@@ -21,10 +21,13 @@ class AXSendResult:
     ok: bool
     not_running: bool = False
     busy: bool = False
+    screen_locked: bool = False
     permission_denied: bool = False
     session_not_found: bool = False
+    session_mismatch: bool = False
     switched_sidebar: bool = False
     window_title: str = ""
+    verified_session_id: str = ""
     mode: str = ""
     error: str = ""
 
@@ -47,6 +50,7 @@ def send_desktop_resume(
     provider: str,
     session_title: str,
     prompt: str,
+    session_id: str = "",
     dry_send: bool = False,
     timeout: int = 25,
 ) -> AXSendResult:
@@ -65,6 +69,7 @@ def send_desktop_resume(
 
     req_payload = {
         "bundle_id": bundle_id,
+        "session_id": session_id,
         "session_title": session_title,
         "prompt": prompt,
         "dry_send": dry_send,
@@ -119,10 +124,13 @@ def send_desktop_resume(
             ok=bool(data.get("ok")),
             not_running=bool(data.get("not_running")),
             busy=bool(data.get("busy")),
+            screen_locked=bool(data.get("screen_locked")),
             permission_denied=bool(data.get("permission_denied")),
             session_not_found=bool(data.get("session_not_found")),
+            session_mismatch=bool(data.get("session_mismatch")),
             switched_sidebar=bool(data.get("switched_sidebar")),
             window_title=str(data.get("window_title") or ""),
+            verified_session_id=str(data.get("verified_session_id") or ""),
             mode=str(data.get("mode") or ""),
             error=str(data.get("error") or ""),
         )
