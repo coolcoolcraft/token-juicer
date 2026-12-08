@@ -13,6 +13,12 @@ dependencies = [
     "httpx>=0.28",
 ]
 
+[project.optional-dependencies]
+tray = [
+    "pystray>=0.19",
+    "pillow>=10.4",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",

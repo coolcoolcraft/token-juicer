@@ -258,6 +258,29 @@ def report() -> None:
 
 
 @app.command()
+def tray(
+    port: int = typer.Option(8765, "--port", help="本地控制台端口"),
+    interval: int = typer.Option(180, "--interval", help="水位自动刷新间隔秒数"),
+    keep_awake: bool = typer.Option(False, "--keep-awake", help="启动时即开启过夜防休眠"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """启动跨平台轻量系统托盘（Windows 主桌面入口）。"""
+    from token_juicer.tray import run_tray
+
+    try:
+        run_tray(
+            port=port,
+            refresh_interval=interval,
+            keep_awake=keep_awake,
+            dry_run=dry_run,
+            web_starter=lambda _cfg, p, dr: web(port=p, dry_run=dr),
+        )
+    except RuntimeError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
 def web(
     port: int = typer.Option(8765, "--port"),
     dry_run: bool = typer.Option(False, "--dry-run"),

@@ -40,8 +40,9 @@ uv run juicer sessions
 uv run juicer web
 ```
 
-## 三、macOS 原生菜单栏 App（`TokenJuicer.app`）
+## 三、桌面端入口（macOS & Windows）
 
+### macOS 原生菜单栏 App（`TokenJuicer.app`）
 使用原生 Objective-C / AppKit 编译（零 Xcode 工程依赖），实时展示三池 5h/7d 剩余百分比、重置倒计时与 Watch 续跑状态，并内置 **`过夜值守（防休眠·照常锁屏）`** 开关（`caffeinate -i -s`）：
 
 ```bash
@@ -50,6 +51,18 @@ uv run juicer web
 
 # 编译并安装到 /Applications/TokenJuicer.app 后启动
 ./macos/build_app.sh --install --open
+```
+
+### Windows 轻量系统托盘（`juicer tray`）
+零编译工具链依赖，内置 `127.0.0.1:8765` Web 控制台、实时三池水位菜单与 **`过夜值守`**（`SetThreadExecutionState`）：
+
+```powershell
+# 一键安装依赖、注册定时任务、配置无黑框开机自启并立即启动托盘
+.\windows\install.ps1 -RegisterTask -StartupTray -StartNow
+
+# 或手动启动托盘
+uv sync --python 3.12 --extra tray
+uv run juicer tray
 ```
 
 ## 四、测试验证
