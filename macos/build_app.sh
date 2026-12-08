@@ -31,6 +31,9 @@ clang -O2 -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
   -o "$APP_OUT/Contents/MacOS/TokenJuicerBar"
 
 cp "$MACOS_DIR/Info.plist" "$APP_OUT/Contents/Info.plist"
+if [ -f "$MACOS_DIR/AppIcon.icns" ]; then
+  cp "$MACOS_DIR/AppIcon.icns" "$APP_OUT/Contents/Resources/AppIcon.icns"
+fi
 
 SIGN_ID="${TJ_CODESIGN_IDENTITY:-}"
 if [ -z "$SIGN_ID" ]; then

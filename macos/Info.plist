@@ -8,6 +8,8 @@
     <string>TokenJuicer</string>
     <key>CFBundleExecutable</key>
     <string>TokenJuicerBar</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.tokenjuicer.menubar</string>
     <key>CFBundleInfoDictionaryVersion</key>
