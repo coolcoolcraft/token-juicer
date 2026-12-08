@@ -2,7 +2,6 @@
 #import "TJModels.h"
 #import "TJProbes.h"
 #import "TJPopoverController.h"
-#import "TJAXBridge.h"
 
 @interface TJAppDelegate : NSObject <NSApplicationDelegate, TJPopoverDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
@@ -398,16 +397,6 @@
 int main(int argc, const char * argv[]) {
     @autoreleasepool {
         for (int i = 1; i < argc; i++) {
-            if (strcmp(argv[i], "--ax-probe") == 0) {
-                return TJRunAXProbe();
-            }
-            if (strcmp(argv[i], "--ax-dry-write") == 0) {
-                return TJRunAXDryWrite();
-            }
-            if (strcmp(argv[i], "--ax-send-json") == 0 && i + 1 < argc) {
-                NSString *path = [NSString stringWithUTF8String:argv[i + 1]];
-                return TJRunAXSendFromFile(path);
-            }
             if (strcmp(argv[i], "--probe-once") == 0) {
                 NSArray<TJPoolQuota *> *quotas = TJProbeAllPools();
                 NSMutableArray *arr = [NSMutableArray array];

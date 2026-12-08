@@ -26,7 +26,6 @@ echo "🔨 Compiling TokenJuicerBar (Objective-C / AppKit)..."
 clang -O2 -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
   -mmacosx-version-min=13.0 \
   -framework Cocoa \
-  -framework ApplicationServices \
   -lsqlite3 \
   "$MACOS_DIR/Sources/TokenJuicerBar/"*.m \
   -o "$APP_OUT/Contents/MacOS/TokenJuicerBar"
