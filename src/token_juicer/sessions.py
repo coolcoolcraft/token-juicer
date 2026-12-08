@@ -311,6 +311,64 @@ def list_antigravity_brain_sessions(
     return [item for _, item in entries[:limit]]
 
 
+def extract_antigravity_transcript_context(
+    session_id: str,
+    brain_dir: Optional[Path] = None,
+    max_turns: int = 6,
+    max_chars: int = 4000,
+) -> str:
+    """Extract the most recent user/assistant turns from a local Antigravity Desktop transcript."""
+    if not session_id or not _UUID_RE.fullmatch(session_id.strip()):
+        return ""
+    root = brain_dir or (Path.home() / ".gemini" / "antigravity" / "brain")
+    transcript = root / session_id.strip() / ".system_generated" / "logs" / "transcript.jsonl"
+    if not transcript.is_file():
+        return ""
+
+    req_re = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
+    turns: list[str] = []
+    try:
+        size = transcript.stat().st_size
+        with transcript.open("rb") as fh:
+            if size > 131072:
+                fh.seek(size - 131072)
+                fh.readline()
+            tail_text = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+    for raw_line in tail_text.splitlines():
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        role = str(obj.get("role") or obj.get("author") or "").lower()
+        content = str(obj.get("content") or obj.get("text") or "").strip()
+        if not content:
+            continue
+        m = req_re.search(content)
+        if m:
+            req = " ".join(m.group(1).split())
+            if req:
+                turns.append(f"用户: {req[:600]}")
+        elif role in ("assistant", "model"):
+            cleaned = " ".join(content.split())
+            if cleaned and not cleaned.startswith("{"):
+                turns.append(f"助手: {cleaned[:800]}")
+        elif role == "user":
+            cleaned = " ".join(content.split())
+            if cleaned and "<CONTEXT_SUMMARY>" not in cleaned:
+                turns.append(f"用户: {cleaned[:600]}")
+
+    if not turns:
+        return ""
+    snippet = "\n".join(turns[-max_turns:])
+    return snippet[-max_chars:]
+
+
 def list_antigravity_desktop_sessions(
     limit: int = 20, timeout: int = 5
 ) -> list[ExternalSession]:

@@ -16,6 +16,7 @@ from token_juicer.discovery import find_agy_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
 from token_juicer.scheduler import parse_rate_limit_reset
+from token_juicer.sessions import extract_antigravity_transcript_context
 
 RATE_LIMIT_MARKERS = ("rate limit", "quota", "429", "resource_exhausted", "limit reached")
 
@@ -210,6 +211,69 @@ class AntigravityAPIDriver(BaseDriver):
                 raw_stderr=str(exc)[:1000],
             )
 
+    def _run_agy_json(
+        self,
+        cmd: list[str],
+        cwd: Optional[Path],
+        timeout: int,
+        tier: str,
+        resume_note: Optional[str] = None,
+        resumed_provider: Optional[str] = None,
+    ) -> DriverResult:
+        run_cwd = str(cwd) if (cwd is not None and cwd.exists()) else None
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=run_cwd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return DriverResult(
+                ok=False,
+                output="",
+                driver_name=self.name,
+                model_used=tier,
+                exit_code=124,
+                raw_stderr=f"Timed out after {timeout}s",
+            )
+        combined = f"{proc.stdout}\n{proc.stderr}"
+        is_rl = any(m in combined.lower() for m in RATE_LIMIT_MARKERS) and proc.returncode != 0
+        reset_at = parse_rate_limit_reset(combined, datetime.now().astimezone()) if is_rl else None
+        out_text = proc.stdout.strip()
+        new_sid: Optional[str] = None
+        try:
+            parsed = json.loads(out_text)
+            if isinstance(parsed, dict):
+                if parsed.get("response"):
+                    out_text = str(parsed["response"]).strip()
+                elif parsed.get("result"):
+                    out_text = str(parsed["result"]).strip()
+                for key in ("session_id", "conversation_id", "conversationId", "sessionId"):
+                    val = parsed.get(key)
+                    if isinstance(val, str) and val.strip():
+                        new_sid = val.strip()
+                        break
+        except json.JSONDecodeError:
+            pass
+        units = 6.0 if self.pool_id == PoolId.ANTIGRAVITY_GEMINI else 8.0
+        return DriverResult(
+            ok=proc.returncode == 0,
+            output=out_text,
+            driver_name=self.name,
+            model_used=tier,
+            rate_limited=is_rl,
+            parsed_reset_at=reset_at,
+            estimated_units=units,
+            exit_code=proc.returncode,
+            raw_stderr=proc.stderr.strip()[:2000],
+            resumed_session_id=new_sid,
+            resumed_provider=resumed_provider if new_sid else None,
+            resume_note=resume_note if proc.returncode == 0 else None,
+        )
+
     def resume_session(
         self,
         session_id: str,
@@ -233,50 +297,41 @@ class AntigravityAPIDriver(BaseDriver):
                 "--output-format",
                 "json",
             ]
-            run_cwd = str(cwd) if (cwd is not None and cwd.exists()) else None
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=run_cwd,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                return DriverResult(
-                    ok=False,
-                    output="",
-                    driver_name=self.name,
-                    model_used=tier,
-                    exit_code=124,
-                    raw_stderr=f"Timed out after {timeout}s",
-                )
-            combined = f"{proc.stdout}\n{proc.stderr}"
-            is_rl = any(m in combined.lower() for m in RATE_LIMIT_MARKERS) and proc.returncode != 0
-            reset_at = parse_rate_limit_reset(combined, datetime.now().astimezone()) if is_rl else None
-            out_text = proc.stdout.strip()
-            try:
-                parsed = json.loads(out_text)
-                if isinstance(parsed, dict) and parsed.get("response"):
-                    out_text = str(parsed["response"]).strip()
-            except json.JSONDecodeError:
-                pass
-            units = 6.0 if self.pool_id == PoolId.ANTIGRAVITY_GEMINI else 8.0
-            return DriverResult(
-                ok=proc.returncode == 0,
-                output=out_text,
-                driver_name=self.name,
-                model_used=tier,
-                rate_limited=is_rl,
-                parsed_reset_at=reset_at,
-                estimated_units=units,
-                exit_code=proc.returncode,
-                raw_stderr=proc.stderr.strip()[:2000],
+            return self._run_agy_json(cmd, cwd, timeout, tier)
+
+        context_excerpt = extract_antigravity_transcript_context(session_id)
+        if context_excerpt:
+            wrapped = (
+                f"[续跑桌面端会话 ID: {session_id}]\n"
+                f"以下是该会话最近几轮对话上下文：\n"
+                f"---\n{context_excerpt}\n---\n\n"
+                f"请基于上述进度继续执行以下指令：\n{prompt}"
+            )
+            note = "已自动提取 Antigravity 桌面端上下文并在 agy 会话中续跑"
+        else:
+            wrapped = (
+                f"[续跑参考会话 ID: {session_id}]\n\n"
+                f"请延续该任务上下文执行以下指令：\n{prompt}"
+            )
+            note = "已在 agy 会话中接续执行"
+
+        if agy_bin:
+            cmd = [
+                agy_bin,
+                "-p",
+                wrapped,
+                "--model",
+                tier,
+                "--output-format",
+                "json",
+            ]
+            return self._run_agy_json(
+                cmd,
+                cwd,
+                timeout,
+                tier,
+                resume_note=note,
+                resumed_provider="agy_cli",
             )
 
-        wrapped = (
-            f"[续跑参考会话 ID: {session_id}]\n\n"
-            f"请延续该任务上下文执行以下指令：\n{prompt}"
-        )
         return self.execute(prompt=wrapped, cwd=cwd, timeout=timeout, model_tier=tier)

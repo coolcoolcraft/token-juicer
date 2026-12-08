@@ -392,6 +392,11 @@ class JuicerEngine:
                 provider=watch.provider,
             )
 
+            if res.resumed_session_id:
+                watch.session_id = res.resumed_session_id
+            if res.resumed_provider:
+                watch.provider = res.resumed_provider
+
             if res.rate_limited:
                 watch.resume_count += 1
                 next_reset = (
@@ -435,7 +440,10 @@ class JuicerEngine:
                 watch.resume_count += 1
                 watch.last_resumed_at = ts
                 watch.status = WatchStatus.COMPLETED
-                watch.last_output = res.output[:2000]
+                output_body = (
+                    f"[{res.resume_note}]\n{res.output}" if res.resume_note else res.output
+                )
+                watch.last_output = output_body[:2000]
                 watch.last_error = None
                 watch.wait_until = None
                 watch.updated_at = ts

@@ -22,6 +22,9 @@ class DriverResult:
     estimated_units: float = 1.0
     exit_code: int = 0
     raw_stderr: str = ""
+    resumed_session_id: Optional[str] = None
+    resumed_provider: Optional[str] = None
+    resume_note: Optional[str] = None
 
 
 class BaseDriver(ABC):

@@ -378,7 +378,7 @@
               <span class="task-title">${w.session_title}</span>
               <span class="badge ${stCls}">${w.status}</span>
             </div>
-            <div class="task-meta">ID: ${w.watch_id} · 池: ${w.pool_id} · 来源: ${w.provider} · 续跑: ${w.resume_count}/${w.max_resumes} · 预计: ${until}</div>
+            <div class="task-meta">ID: ${w.watch_id} · 池: ${w.pool_id} · 来源: ${w.provider} · 续跑: ${w.resume_count}/${w.max_resumes} · 预计: ${until}${w.provider === 'agy_cli' ? ` · 终端接管: <code>agy -r ${w.session_id}</code>` : ` · 会话: ${w.session_id.slice(0, 8)}`}</div>
             ${w.last_output ? `<pre>${w.last_output.slice(0, 320)}</pre>` : ''}
             ${w.last_error ? `<div style="color:var(--amber);font-size:0.8rem;margin-top:6px">${w.last_error}</div>` : ''}
             <div class="task-actions">
@@ -437,6 +437,11 @@
         box.innerHTML = '<div class="sub">该产品暂无会话记录，可展开下方“高级选项”手动填写 Session ID。</div>';
         return;
       }
+      const modeLabel = p => {
+        if (p === "codex") return "原会话续跑（锁冲突自动 fork）";
+        if (p === "agy_cli") return "原会话接续";
+        return "提取上下文接续";
+      };
       const rowsHtml = cachedSessions.map((s, idx) => {
         const isSel = s.session_id === selectedSessionId;
         return `
@@ -445,7 +450,7 @@
               <span class="sess-title">${isSel ? '✓ ' : ''}${s.title}</span>
               <span class="sess-time">${fmtRelTime(s.updated_at)}</span>
             </div>
-            <div class="sess-sub">${s.provider} · ${shortPath(s.cwd, s.session_id)}</div>
+            <div class="sess-sub">${s.provider} · ${modeLabel(s.provider)} · ${shortPath(s.cwd, s.session_id)}</div>
           </div>`;
       }).join("");
       const moreHtml = hasMoreSessions
