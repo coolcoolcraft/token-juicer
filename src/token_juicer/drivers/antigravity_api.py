@@ -12,7 +12,12 @@ from typing import Optional
 
 import httpx
 
-from token_juicer.agy_sidecar import send_via_sidecar, sidecar_alive
+from token_juicer.agy_sidecar import (
+    remote_sidecar_alive,
+    send_via_remote_sidecar,
+    send_via_sidecar,
+    sidecar_alive,
+)
 from token_juicer.discovery import find_agy_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
@@ -284,8 +289,48 @@ class AntigravityAPIDriver(BaseDriver):
         model_tier: Optional[str] = None,
         provider: Optional[str] = None,
         session_title: Optional[str] = None,
+        ssh_host: Optional[str] = None,
     ) -> DriverResult:
         tier = model_tier or self.default_model
+        if ssh_host:
+            if remote_sidecar_alive(ssh_host):
+                sent = send_via_remote_sidecar(ssh_host, session_id, prompt, model=model_tier)
+                if sent.ok:
+                    label = session_title or session_id[:8]
+                    note = (
+                        f"已通过 SSH ({ssh_host}) 官方 Sidecar 精确投递到远程原会话"
+                        f"「{label}」({session_id[:8]})"
+                    )
+                    return DriverResult(
+                        ok=True,
+                        output=note,
+                        driver_name="antigravity_ssh_sidecar",
+                        model_used="desktop-ssh",
+                        estimated_units=6.0,
+                        exit_code=0,
+                        resume_note=note,
+                    )
+                return DriverResult(
+                    ok=False,
+                    output="",
+                    driver_name="antigravity_ssh_sidecar",
+                    model_used="desktop-ssh",
+                    exit_code=1,
+                    raw_stderr=sent.error,
+                )
+            return DriverResult(
+                ok=False,
+                output="",
+                driver_name="antigravity_ssh_sidecar",
+                model_used="desktop-ssh",
+                exit_code=1,
+                raw_stderr=(
+                    f"远程主机 {ssh_host} 的 TokenJuicer Sidecar 未运行："
+                    f"请先执行 `uv run juicer sidecar-install --ssh {ssh_host}` "
+                    "并在该 SSH 窗口左侧 Automations 面板启用「TokenJuicer 续跑桥」。"
+                ),
+            )
+
         agy_bin = find_agy_binary()
         if provider == "agy_cli" and agy_bin:
             cmd = [

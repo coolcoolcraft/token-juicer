@@ -77,6 +77,8 @@ class ExternalSession(BaseModel):
     model: Optional[str] = None
     updated_at: Optional[datetime] = None
     originator: Optional[str] = None
+    ssh_host: Optional[str] = None
+    ssh_label: Optional[str] = None
 
 
 class SessionWatch(BaseModel):
@@ -99,6 +101,7 @@ class SessionWatch(BaseModel):
     created_at: datetime
     updated_at: datetime
     last_resumed_at: Optional[datetime] = None
+    ssh_host: Optional[str] = None
 
 
 class PoolState(BaseModel):

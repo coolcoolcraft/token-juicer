@@ -42,6 +42,7 @@ class CreateWatchRequest(BaseModel):
     auto_repeat_on_limit: bool = True
     max_resumes: int = 5
     wait_for_next_reset: bool = True
+    ssh_host: Optional[str] = None
 
 
 def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> FastAPI:
@@ -208,6 +209,7 @@ def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> 
             auto_repeat_on_limit=req.auto_repeat_on_limit,
             max_resumes=req.max_resumes,
             wait_for_next_reset=req.wait_for_next_reset,
+            ssh_host=req.ssh_host or None,
         )
         return {"watch": watch.model_dump(mode="json")}
 

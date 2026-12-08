@@ -142,10 +142,17 @@ class JuicerDB:
                 last_error TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                last_resumed_at TEXT
+                last_resumed_at TEXT,
+                ssh_host TEXT
             );
             """
         )
+        cols = {
+            r["name"]
+            for r in self._conn.execute("PRAGMA table_info(session_watches)").fetchall()
+        }
+        if "ssh_host" not in cols:
+            self._conn.execute("ALTER TABLE session_watches ADD COLUMN ssh_host TEXT")
         self._conn.commit()
 
     def _migrate_legacy_pools(self) -> None:
@@ -533,6 +540,7 @@ class JuicerDB:
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             last_resumed_at=_str_to_dt(row["last_resumed_at"]),
+            ssh_host=row["ssh_host"] if "ssh_host" in row.keys() else None,
         )
 
     def create_watch(self, watch: SessionWatch) -> SessionWatch:
@@ -542,8 +550,9 @@ class JuicerDB:
                 watch_id, pool_id, provider, session_id, session_title, cwd,
                 model_override, resume_prompt, status, min_remaining_pct,
                 auto_repeat_on_limit, max_resumes, resume_count, wait_until,
-                last_output, last_error, created_at, updated_at, last_resumed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_output, last_error, created_at, updated_at, last_resumed_at,
+                ssh_host
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 watch.watch_id,
@@ -565,6 +574,7 @@ class JuicerDB:
                 _dt_to_str(watch.created_at),
                 _dt_to_str(watch.updated_at),
                 _dt_to_str(watch.last_resumed_at),
+                watch.ssh_host,
             ),
         )
         self._conn.commit()
@@ -599,7 +609,7 @@ class JuicerDB:
                 cwd = ?, model_override = ?, resume_prompt = ?, status = ?,
                 min_remaining_pct = ?, auto_repeat_on_limit = ?, max_resumes = ?,
                 resume_count = ?, wait_until = ?, last_output = ?, last_error = ?,
-                updated_at = ?, last_resumed_at = ?
+                updated_at = ?, last_resumed_at = ?, ssh_host = ?
             WHERE watch_id = ?
             """,
             (
@@ -620,6 +630,7 @@ class JuicerDB:
                 watch.last_error,
                 _dt_to_str(watch.updated_at),
                 _dt_to_str(watch.last_resumed_at),
+                watch.ssh_host,
                 watch.watch_id,
             ),
         )
@@ -690,6 +701,7 @@ class JuicerDB:
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             last_resumed_at=_str_to_dt(row["last_resumed_at"]),
+            ssh_host=row["ssh_host"] if "ssh_host" in row.keys() else None,
         )
 
     def create_watch(self, watch: SessionWatch) -> SessionWatch:
@@ -699,8 +711,9 @@ class JuicerDB:
                 watch_id, pool_id, provider, session_id, session_title, cwd,
                 model_override, resume_prompt, status, min_remaining_pct,
                 auto_repeat_on_limit, max_resumes, resume_count, wait_until,
-                last_output, last_error, created_at, updated_at, last_resumed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_output, last_error, created_at, updated_at, last_resumed_at,
+                ssh_host
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 watch.watch_id,
@@ -722,6 +735,7 @@ class JuicerDB:
                 _dt_to_str(watch.created_at),
                 _dt_to_str(watch.updated_at),
                 _dt_to_str(watch.last_resumed_at),
+                watch.ssh_host,
             ),
         )
         self._conn.commit()
@@ -756,7 +770,7 @@ class JuicerDB:
                 cwd = ?, model_override = ?, resume_prompt = ?, status = ?,
                 min_remaining_pct = ?, auto_repeat_on_limit = ?, max_resumes = ?,
                 resume_count = ?, wait_until = ?, last_output = ?, last_error = ?,
-                updated_at = ?, last_resumed_at = ?
+                updated_at = ?, last_resumed_at = ?, ssh_host = ?
             WHERE watch_id = ?
             """,
             (
@@ -777,6 +791,7 @@ class JuicerDB:
                 watch.last_error,
                 _dt_to_str(watch.updated_at),
                 _dt_to_str(watch.last_resumed_at),
+                watch.ssh_host,
                 watch.watch_id,
             ),
         )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import time
@@ -16,6 +17,7 @@ from token_juicer.discovery import describe_codex_binary, find_codex_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
 from token_juicer.scheduler import parse_rate_limit_reset
+from token_juicer.ssh_remote import SSHHostConfig, build_ssh_cmd, find_codex_ssh_host
 
 RATE_LIMIT_MARKERS = (
     "hit your usage limit",
@@ -268,6 +270,91 @@ class CodexCLIDriver(BaseDriver):
             resume_note=note,
         )
 
+    def _resume_ssh(
+        self,
+        ssh_host: str,
+        session_id: str,
+        prompt: str,
+        timeout: int,
+        model_tier: Optional[str],
+    ) -> DriverResult:
+        host = find_codex_ssh_host(ssh_host) or SSHHostConfig(
+            hostname=ssh_host, display_name=ssh_host
+        )
+        path_prefix = 'PATH="$HOME/.local/bin:/usr/local/bin:$PATH"'
+        queue_cmd = (
+            f"{path_prefix} codex queue --thread {shlex.quote(session_id)} "
+            f"--message {shlex.quote(prompt)} --resume"
+        )
+        try:
+            proc = subprocess.run(
+                build_ssh_cmd(host, queue_cmd),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            combined = f"{proc.stdout}\n{proc.stderr}"
+            if proc.returncode == 0 and parse_queued_message_id(combined):
+                note = (
+                    f"已通过 SSH ({host.display_name}) codex queue "
+                    f"精确投递到远程原会话 {session_id[:8]}"
+                )
+                return DriverResult(
+                    ok=True,
+                    output=note,
+                    driver_name="codex_ssh_queue",
+                    model_used="desktop-ssh",
+                    estimated_units=8.0,
+                    exit_code=0,
+                    resume_note=note,
+                )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+        # Fallback: remote `codex exec resume` over SSH
+        model_flag = f"-m {shlex.quote(model_tier)} " if model_tier else ""
+        exec_cmd = (
+            f"{path_prefix} codex exec resume --skip-git-repo-check --json "
+            f"{model_flag}{shlex.quote(session_id)} {shlex.quote(prompt)}"
+        )
+        try:
+            proc = subprocess.run(
+                build_ssh_cmd(host, exec_cmd),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return DriverResult(
+                ok=False,
+                output="",
+                driver_name="codex_ssh_exec",
+                model_used=model_tier or "codex-default",
+                exit_code=124,
+                raw_stderr=f"SSH codex exec timed out after {timeout}s",
+            )
+        combined = f"{proc.stdout}\n{proc.stderr}"
+        is_rl = any(m in combined.lower() for m in RATE_LIMIT_MARKERS) and proc.returncode != 0
+        reset_at = parse_rate_limit_reset(combined, datetime.now().astimezone()) if is_rl else None
+        return DriverResult(
+            ok=proc.returncode == 0,
+            output=parse_codex_jsonl_output(proc.stdout),
+            driver_name="codex_ssh_exec",
+            model_used=model_tier or "codex-default",
+            rate_limited=is_rl,
+            parsed_reset_at=reset_at,
+            estimated_units=8.0,
+            exit_code=proc.returncode,
+            raw_stderr=proc.stderr.strip()[:2000],
+            resume_note=(
+                f"已通过 SSH ({host.display_name}) 远程 CLI 续跑完成"
+                if proc.returncode == 0
+                else None
+            ),
+        )
+
     def resume_session(
         self,
         session_id: str,
@@ -277,7 +364,11 @@ class CodexCLIDriver(BaseDriver):
         model_tier: Optional[str] = None,
         provider: Optional[str] = None,
         session_title: Optional[str] = None,
+        ssh_host: Optional[str] = None,
     ) -> DriverResult:
+        if ssh_host:
+            return self._resume_ssh(ssh_host, session_id, prompt, timeout, model_tier)
+
         desktop_fallback_reason = ""
         binary = find_codex_binary()
         if not binary:

@@ -18,6 +18,11 @@ import httpx
 from token_juicer.discovery import find_agy_binary, find_codex_binary
 from token_juicer.models import ExternalSession, PoolId
 from token_juicer.probes.base import parse_reset_hint
+from token_juicer.ssh_remote import (
+    build_ssh_cmd,
+    discover_antigravity_ssh_hosts,
+    discover_codex_ssh_hosts,
+)
 
 _UUID_RE = re.compile(
     r"\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b",
@@ -73,16 +78,16 @@ def parse_codex_thread_list(
     return sessions
 
 
-def list_codex_sessions_page(
-    limit: int = 10, cursor: Optional[str] = None, timeout: int = 8
+def _query_codex_app_server(
+    cmd: list[str],
+    limit: int = 10,
+    cursor: Optional[str] = None,
+    timeout: int = 8,
 ) -> tuple[list[ExternalSession], Optional[str]]:
-    """List recent Codex Desktop / CLI sessions sorted by `updated_at` with cursor pagination."""
-    binary = find_codex_binary()
-    if not binary:
-        return [], None
+    """Run JSON-RPC initialize -> thread/list against a local or SSH `codex app-server`."""
     try:
         proc = subprocess.Popen(
-            [binary, "app-server"],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -167,6 +172,54 @@ def list_codex_sessions_page(
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=2)
+
+
+def list_codex_ssh_sessions(limit: int = 20, timeout: int = 6) -> list[ExternalSession]:
+    """List remote Codex sessions from SSH hosts configured in Codex Desktop."""
+    results: list[ExternalSession] = []
+    remote_cmd = 'PATH="$HOME/.local/bin:/usr/local/bin:$PATH" codex app-server'
+    for host in discover_codex_ssh_hosts():
+        items, _ = _query_codex_app_server(
+            build_ssh_cmd(host, remote_cmd),
+            limit=limit,
+            cursor=None,
+            timeout=timeout,
+        )
+        for s in items:
+            s.ssh_host = host.hostname
+            s.ssh_label = host.display_name
+            s.originator = f"SSH: {host.display_name}"
+        results.extend(items)
+    return results
+
+
+def list_codex_sessions_page(
+    limit: int = 10, cursor: Optional[str] = None, timeout: int = 8
+) -> tuple[list[ExternalSession], Optional[str]]:
+    """List recent Codex Desktop / CLI sessions (local + SSH) sorted by `updated_at`."""
+    binary = find_codex_binary()
+    local_items: list[ExternalSession] = []
+    next_cur: Optional[str] = None
+    if binary:
+        local_items, next_cur = _query_codex_app_server(
+            [binary, "app-server"], limit=limit, cursor=cursor, timeout=timeout
+        )
+
+    if cursor is None:
+        ssh_items = list_codex_ssh_sessions(limit=limit)
+        seen = {s.session_id for s in local_items}
+        merged = list(local_items)
+        for item in ssh_items:
+            if item.session_id not in seen:
+                seen.add(item.session_id)
+                merged.append(item)
+        merged.sort(
+            key=lambda s: s.updated_at.timestamp() if s.updated_at else 0.0,
+            reverse=True,
+        )
+        return merged[:limit], next_cur
+
+    return local_items, next_cur
 
 
 def list_codex_sessions(limit: int = 20, timeout: int = 8) -> list[ExternalSession]:
@@ -428,6 +481,83 @@ def list_antigravity_summaries_sessions(
     return sessions
 
 
+def _parse_summary_rows(
+    rows: list[Any],
+    ssh_host: Optional[str] = None,
+    ssh_label: Optional[str] = None,
+) -> list[ExternalSession]:
+    tz = datetime.now().astimezone().tzinfo
+    sessions: list[ExternalSession] = []
+    for cid, raw_title, raw_uris, raw_mtime in rows:
+        title = str(raw_title or cid).strip()
+        if len(title) > 80:
+            title = title[:77] + "..."
+        cwd: Optional[str] = None
+        if raw_uris:
+            try:
+                uris = json.loads(raw_uris) if isinstance(raw_uris, str) else raw_uris
+                if isinstance(uris, list) and uris:
+                    first = str(uris[0])
+                    cwd = first[7:] if first.startswith("file://") else first
+            except json.JSONDecodeError:
+                pass
+        updated = parse_reset_hint(str(raw_mtime or ""), datetime.now().astimezone())
+        if updated is not None and tz is not None:
+            updated = updated.astimezone(tz)
+        sessions.append(
+            ExternalSession(
+                provider="antigravity_desktop",
+                pool_id=PoolId.ANTIGRAVITY_GEMINI,
+                session_id=str(cid),
+                title=title,
+                cwd=cwd,
+                updated_at=updated,
+                originator=f"SSH: {ssh_label}" if ssh_label else "Antigravity Desktop",
+                ssh_host=ssh_host,
+                ssh_label=ssh_label,
+            )
+        )
+    return sessions
+
+
+def list_antigravity_ssh_sessions(limit: int = 20, timeout: int = 6) -> list[ExternalSession]:
+    """Query remote Antigravity conversation_summaries.db over SSH (read-only)."""
+    results: list[ExternalSession] = []
+    py_script = (
+        "import json, os, sqlite3; "
+        "p=os.path.expanduser('~/.gemini/antigravity/conversation_summaries.db'); "
+        "con=sqlite3.connect(f'file:{p}?mode=ro', uri=True, timeout=2.0) if os.path.isfile(p) else None; "
+        "rows=con.execute(\"SELECT conversation_id, title, workspace_uris, last_modified_time "
+        "FROM conversation_summaries WHERE COALESCE(parent_conversation_id,'')='' "
+        "AND TRIM(COALESCE(title,''))!='' ORDER BY last_modified_time DESC LIMIT ?\", "
+        f"({int(limit)},)).fetchall() if con else []; "
+        "print(json.dumps(rows, ensure_ascii=False))"
+    )
+    remote_cmd = f"python3 -c {json.dumps(py_script)}"
+    for host in discover_antigravity_ssh_hosts():
+        try:
+            proc = subprocess.run(
+                build_ssh_cmd(host, remote_cmd),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode != 0 or not proc.stdout.strip():
+            continue
+        try:
+            rows = json.loads(proc.stdout.strip().splitlines()[-1])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rows, list):
+            results.extend(
+                _parse_summary_rows(rows, ssh_host=host.hostname, ssh_label=host.display_name)
+            )
+    return results
+
+
 def list_antigravity_desktop_sessions(
     limit: int = 20, timeout: int = 5
 ) -> list[ExternalSession]:
@@ -487,7 +617,12 @@ def list_antigravity_sessions_page(
                     seen = {s.session_id for s in items}
                     for c in cli_items:
                         if c.session_id not in seen:
+                            seen.add(c.session_id)
                             items.append(c)
+                    for s_ssh in list_antigravity_ssh_sessions(limit=limit):
+                        if s_ssh.session_id not in seen:
+                            seen.add(s_ssh.session_id)
+                            items.append(s_ssh)
                 if items:
                     items.sort(
                         key=lambda s: s.updated_at.timestamp() if s.updated_at else 0.0,
@@ -506,11 +641,16 @@ def list_antigravity_sessions_page(
         for b in list_antigravity_brain_sessions(limit=500):
             if b.session_id not in seen_ids:
                 all_desktop.append(b)
+    seen_all = {s.session_id for s in all_desktop}
+    for s in list_antigravity_ssh_sessions(limit=50):
+        if s.session_id not in seen_all:
+            seen_all.add(s.session_id)
+            all_desktop.append(s)
     if cursor is None:
         cli_items = list_agy_cli_sessions(limit=limit)
-        seen = {s.session_id for s in all_desktop}
         for c in cli_items:
-            if c.session_id not in seen:
+            if c.session_id not in seen_all:
+                seen_all.add(c.session_id)
                 all_desktop.append(c)
     all_desktop.sort(
         key=lambda s: s.updated_at.timestamp() if s.updated_at else 0.0,

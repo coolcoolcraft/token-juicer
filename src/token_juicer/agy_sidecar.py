@@ -7,12 +7,16 @@ managed by Antigravity picks it up and runs `agentapi send-message --as-user`.
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
+import subprocess
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+from token_juicer.ssh_remote import SSHHostConfig, build_ssh_cmd
 
 SIDECAR_ID = "token-juicer"
 HEARTBEAT_MAX_AGE = 20.0
@@ -111,3 +115,112 @@ def install_sidecar() -> Path:
     )
     exchange_dir().mkdir(parents=True, exist_ok=True)
     return target
+
+
+def install_remote_sidecar(ssh_host: str) -> str:
+    """Copy bridge.py and sidecar.json onto a remote SSH host (never modifies config.json)."""
+    src = Path(__file__).resolve().parent / "sidecar" / "agy_bridge.py"
+    bridge_bytes = src.read_text(encoding="utf-8")
+    host = SSHHostConfig(hostname=ssh_host, display_name=ssh_host)
+    remote_setup = (
+        "python3 -c 'import json, os, pathlib, shutil; "
+        "d = pathlib.Path.home() / \".gemini/config/sidecars/token-juicer\"; "
+        "d.mkdir(parents=True, exist_ok=True); "
+        "(pathlib.Path.home() / \".gemini/antigravity/sidecar_data/token-juicer/data\").mkdir(parents=True, exist_ok=True); "
+        "py = \"/usr/bin/python3\" if os.path.exists(\"/usr/bin/python3\") else (shutil.which(\"python3\") or \"python3\"); "
+        "cfg = {\"display_name\": \"TokenJuicer 续跑桥\", "
+        "\"description\": \"接收 TokenJuicer 续跑请求并通过 agentapi 发回 Antigravity 原会话\", "
+        "\"command\": py, \"args\": [str(d / \"bridge.py\")], \"restart_policy\": \"always\"}; "
+        "(d / \"sidecar.json\").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + \"\\n\", encoding=\"utf-8\")' "
+        "&& cat > ~/.gemini/config/sidecars/token-juicer/bridge.py"
+    )
+    proc = subprocess.run(
+        build_ssh_cmd(host, remote_setup),
+        input=bridge_bytes,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"SSH exited with {proc.returncode}")
+    return f"{ssh_host}:~/.gemini/config/sidecars/token-juicer"
+
+
+def remote_sidecar_alive(ssh_host: str, timeout: int = 6) -> bool:
+    """Check if the remote SSH host's TokenJuicer sidecar heartbeat is fresh."""
+    host = SSHHostConfig(hostname=ssh_host, display_name=ssh_host)
+    py_cmd = (
+        "import os, time; "
+        "p=os.path.expanduser('~/.gemini/antigravity/sidecar_data/token-juicer/data/heartbeat'); "
+        "print('1' if os.path.isfile(p) and (time.time() - float(open(p).read().strip())) <= 25.0 else '0')"
+    )
+    try:
+        proc = subprocess.run(
+            build_ssh_cmd(host, f"python3 -c {shlex.quote(py_cmd)}"),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and proc.stdout.strip().endswith("1")
+
+
+def send_via_remote_sidecar(
+    ssh_host: str,
+    conversation_id: str,
+    prompt: str,
+    model: Optional[str] = None,
+    timeout: float = 65.0,
+) -> SidecarSendResult:
+    """Submit a request JSON to the remote sidecar exchange dir over SSH and poll for result."""
+    host = SSHHostConfig(hostname=ssh_host, display_name=ssh_host)
+    req_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
+    payload = json.dumps(
+        {"conversation_id": conversation_id, "prompt": prompt, "model": model or ""},
+        ensure_ascii=False,
+    )
+    remote_py = (
+        "import json, os, sys, time; "
+        "base = os.path.expanduser('~/.gemini/antigravity/sidecar_data/token-juicer/data'); "
+        "os.makedirs(os.path.join(base, 'requests'), exist_ok=True); "
+        "os.makedirs(os.path.join(base, 'results'), exist_ok=True); "
+        f"req_id = {json.dumps(req_id)}; "
+        "req_tmp = os.path.join(base, 'requests', req_id + '.tmp'); "
+        "req_dst = os.path.join(base, 'requests', req_id + '.json'); "
+        "res_dst = os.path.join(base, 'results', req_id + '.json'); "
+        "open(req_tmp, 'w', encoding='utf-8').write(sys.stdin.read()); "
+        "os.replace(req_tmp, req_dst); "
+        f"dl = time.monotonic() + {float(timeout)}; "
+        "out = {'ok': False, 'error': 'remote sidecar timed out'}; "
+        "while time.monotonic() < dl:\n"
+        "  if os.path.isfile(res_dst):\n"
+        "    try:\n"
+        "      out = json.loads(open(res_dst, encoding='utf-8').read()); os.unlink(res_dst); break\n"
+        "    except Exception: pass\n"
+        "  time.sleep(0.5)\n"
+        "print(json.dumps(out, ensure_ascii=False))"
+    )
+    try:
+        proc = subprocess.run(
+            build_ssh_cmd(host, f"python3 -c {shlex.quote(remote_py)}"),
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=int(timeout) + 10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return SidecarSendResult(ok=False, error=f"SSH 投递失败: {exc}")
+
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return SidecarSendResult(ok=False, error=proc.stderr.strip() or "SSH 投递失败")
+    try:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except json.JSONDecodeError:
+        return SidecarSendResult(ok=False, error="远程 sidecar 返回解析失败")
+    if data.get("ok"):
+        return SidecarSendResult(ok=True, delivered=True)
+    return SidecarSendResult(ok=False, error=str(data.get("error") or "远程 sidecar 投递失败"))

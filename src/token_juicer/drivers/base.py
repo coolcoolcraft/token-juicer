@@ -55,6 +55,7 @@ class BaseDriver(ABC):
         model_tier: Optional[str] = None,
         provider: Optional[str] = None,
         session_title: Optional[str] = None,
+        ssh_host: Optional[str] = None,
     ) -> DriverResult:
         """Resume an existing external session by id with a continuation prompt."""
         return self.execute(prompt=prompt, cwd=cwd, timeout=timeout, model_tier=model_tier)

@@ -216,6 +216,8 @@
             </div>
             <label>工作目录（可选）</label>
             <input id="w_cwd" placeholder="/Users/..." />
+            <label>SSH 远程主机（自动填充，本地会话留空）</label>
+            <input id="w_ssh_host" placeholder="例如 user@203.0.113.10 或 my-dev-box" />
           </details>
 
           <div style="margin-top:12px">
@@ -378,7 +380,7 @@
               <span class="task-title">${w.session_title}</span>
               <span class="badge ${stCls}">${w.status}</span>
             </div>
-            <div class="task-meta">ID: ${w.watch_id} · 池: ${w.pool_id} · 来源: ${w.provider} · 续跑: ${w.resume_count}/${w.max_resumes} · 预计: ${until}${w.provider === 'agy_cli' ? ` · 终端接管: <code>agy -r ${w.session_id}</code>` : ` · 会话: ${w.session_id.slice(0, 8)}`}</div>
+            <div class="task-meta">ID: ${w.watch_id} · 池: ${w.pool_id} · 来源: ${w.provider}${w.ssh_host ? ` · 🌐 SSH: ${w.ssh_host}` : ''} · 续跑: ${w.resume_count}/${w.max_resumes} · 预计: ${until}${w.provider === 'agy_cli' ? ` · 终端接管: <code>agy -r ${w.session_id}</code>` : ` · 会话: ${w.session_id.slice(0, 8)}`}</div>
             ${w.last_output ? `<pre>${w.last_output.slice(0, 320)}</pre>` : ''}
             ${w.last_error ? `<div style="color:var(--amber);font-size:0.8rem;margin-top:6px">${w.last_error}</div>` : ''}
             <div class="task-actions">
@@ -448,13 +450,14 @@
       };
       const rowsHtml = cachedSessions.map((s, idx) => {
         const isSel = s.session_id === selectedSessionId;
+        const sshTag = s.ssh_host ? ` · 🌐 SSH: ${s.ssh_label || s.ssh_host}` : "";
         return `
           <div class="sess-row ${isSel ? 'selected' : ''}" onclick="selectSession(${idx})">
             <div class="task-top">
               <span class="sess-title">${isSel ? '✓ ' : ''}${s.title}</span>
               <span class="sess-time">${fmtRelTime(s.updated_at)}</span>
             </div>
-            <div class="sess-sub">${s.provider} · ${modeLabel(s.provider)} · ${shortPath(s.cwd, s.session_id)}</div>
+            <div class="sess-sub">${s.provider}${sshTag} · ${modeLabel(s.provider)} · ${shortPath(s.cwd, s.session_id)}</div>
           </div>`;
       }).join("");
       const moreHtml = hasMoreSessions
@@ -496,8 +499,10 @@
       document.getElementById("w_provider").value = s.provider;
       document.getElementById("w_pool").value = s.pool_id;
       document.getElementById("w_cwd").value = s.cwd || "";
+      document.getElementById("w_ssh_host").value = s.ssh_host || "";
+      const sshBadge = s.ssh_host ? `<span class="badge warn">🌐 ${s.ssh_label || s.ssh_host}</span>` : "";
       document.getElementById("selected-banner").innerHTML =
-        `<span><b>已选中：</b>${s.title}</span><span class="badge ok">${s.provider}</span>`;
+        `<span><b>已选中：</b>${s.title}</span><span style="display:flex;gap:6px">${sshBadge}<span class="badge ok">${s.provider}</span></span>`;
       renderSessionsList();
     }
 
@@ -509,6 +514,7 @@
         provider: document.getElementById("w_provider").value,
         pool_id: document.getElementById("w_pool").value,
         cwd: document.getElementById("w_cwd").value.trim() || null,
+        ssh_host: document.getElementById("w_ssh_host").value.trim() || null,
         resume_prompt: document.getElementById("w_prompt").value,
         min_remaining_pct: Number(document.getElementById("w_min_pct").value || 15),
         max_resumes: Number(document.getElementById("w_max_resumes").value || 5),

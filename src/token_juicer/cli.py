@@ -405,9 +405,30 @@ def watch_pause(
 
 
 @app.command("sidecar-install")
-def sidecar_install() -> None:
-    """安装 Antigravity 官方 Sidecar（续跑桥），用于锁屏时仍能直发桌面端原会话。"""
-    from token_juicer.agy_sidecar import install_sidecar, sidecar_alive
+def sidecar_install(
+    ssh: Optional[str] = typer.Option(
+        None, "--ssh", help="部署到远程 SSH 主机（例如 my-dev-box）"
+    ),
+) -> None:
+    """安装 Antigravity 官方 Sidecar（续跑桥），用于锁屏或远程 SSH 时直发桌面端原会话。"""
+    from token_juicer.agy_sidecar import (
+        install_remote_sidecar,
+        install_sidecar,
+        remote_sidecar_alive,
+        sidecar_alive,
+    )
+
+    if ssh:
+        target = install_remote_sidecar(ssh)
+        console.print(f"[green]✓ 已部署远程 Sidecar: {target}[/green]")
+        if remote_sidecar_alive(ssh):
+            console.print(f"[green]✓ 远程主机 {ssh} Sidecar 已在运行[/green]")
+        else:
+            console.print(
+                f"[yellow]下一步：在连接 {ssh} 的 Antigravity 窗口左侧 Automations 面板启用"
+                "「TokenJuicer 续跑桥」（需你手动点一次启用）。[/yellow]"
+            )
+        return
 
     target = install_sidecar()
     console.print(f"[green]✓ 已写入 Sidecar: {target}[/green]")

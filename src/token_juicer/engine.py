@@ -256,6 +256,7 @@ class JuicerEngine:
         auto_repeat_on_limit: bool = True,
         max_resumes: int = 5,
         wait_for_next_reset: bool = True,
+        ssh_host: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> SessionWatch:
         ts = now or datetime.now().astimezone()
@@ -281,6 +282,7 @@ class JuicerEngine:
             wait_until=wait_until,
             created_at=ts,
             updated_at=ts,
+            ssh_host=ssh_host,
         )
         self.db.create_watch(watch)
         self.db.log_event(
@@ -391,6 +393,7 @@ class JuicerEngine:
                 model_tier=watch.model_override,
                 provider=watch.provider,
                 session_title=watch.session_title,
+                ssh_host=watch.ssh_host,
             )
 
             if res.resumed_session_id:
