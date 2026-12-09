@@ -11,6 +11,7 @@
 @property (nonatomic, strong) NSArray<TJPoolQuota *> *pools;
 @property (nonatomic, strong) NSArray<TJWatchSummary *> *watches;
 @property (nonatomic, assign) BOOL isRefreshing;
+@property (nonatomic, assign) BOOL isCheckingWatches;
 @property (nonatomic, strong, nullable) NSDate *lastUpdated;
 @property (nonatomic, copy, nullable) NSString *actionMessage;
 @property (nonatomic, assign) TJDisplayMode displayMode;
@@ -182,6 +183,38 @@
             self.watches = watches;
             self.lastUpdated = [NSDate date];
             self.isRefreshing = NO;
+            [self updateUI];
+            [self checkWatchesInBackgroundIfNeeded];
+        });
+    });
+}
+
+- (void)checkWatchesInBackgroundIfNeeded {
+    if (self.isCheckingWatches) return;
+    BOOL hasPending = NO;
+    for (TJWatchSummary *w in self.watches) {
+        if ([w.status isEqualToString:@"waiting_reset"]) {
+            hasPending = YES;
+            break;
+        }
+    }
+    if (!hasPending) return;
+
+    NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-tick"]];
+    if (!t) return;
+    self.isCheckingWatches = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        t.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+        t.standardError = [NSFileHandle fileHandleWithNullDevice];
+        @try {
+            if ([t launchAndReturnError:nil]) {
+                [t waitUntilExit];
+            }
+        } @catch (NSException *ignored) {}
+        NSArray<TJWatchSummary *> *updatedWatches = TJLoadActiveWatches();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.watches = updatedWatches;
+            self.isCheckingWatches = NO;
             [self updateUI];
         });
     });

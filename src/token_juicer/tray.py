@@ -197,7 +197,11 @@ def run_tray(
 
     def _bg_loop() -> None:
         while not controller._stop_event.wait(max(30, refresh_interval)):
-            controller.refresh_status(run_probes=not dry_run)
+            try:
+                controller.refresh_status(run_probes=not dry_run)
+                controller.run_watch_tick()
+            except Exception:
+                pass
             _sync_icon_ui()
 
     threading.Thread(target=_bg_loop, name="tj-tray-refresh", daemon=True).start()
