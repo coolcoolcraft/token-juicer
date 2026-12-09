@@ -21,7 +21,8 @@ def _add_data_arg(src_path: Path, dest_rel: str) -> str:
 
 
 def _run(cmd: list[str]) -> None:
-    print("▶", " ".join(cmd), flush=True)
+    # Keep console output ASCII-safe: Windows runners use cp1252 by default.
+    print("->", " ".join(cmd), flush=True)
     subprocess.run(cmd, cwd=str(ROOT), check=True)
 
 
@@ -67,7 +68,7 @@ def build_macos() -> Path:
     ]
     _run(cmd)
     out = DIST / "juicer"
-    print(f"✅ Built standalone macOS CLI helper: {out}")
+    print(f"[OK] Built standalone macOS CLI helper: {out}")
     return out
 
 
@@ -109,7 +110,7 @@ def build_windows() -> Path:
         for file in sorted(bundle_dir.rglob("*")):
             if file.is_file():
                 zf.write(file, arcname=str(Path("TokenJuicer") / file.relative_to(bundle_dir)))
-    print(f"✅ Packaged Windows release bundle: {zip_path}")
+    print(f"[OK] Packaged Windows release bundle: {zip_path}")
     return zip_path
 
 
