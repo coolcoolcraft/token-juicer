@@ -3,20 +3,15 @@ set -euo pipefail
 
 # TokenJuicer macOS One-Line Installer (zero Python/uv/Xcode prerequisites)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/<owner>/token-juicer/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.sh | bash
 # Optional env overrides:
-#   TOKEN_JUICER_REPO="owner/token-juicer"
+#   TOKEN_JUICER_REPO="owner/token-juicer" (for forks)
 #   TOKEN_JUICER_VERSION="latest" (or "v0.2.0")
 
-REPO="${TOKEN_JUICER_REPO:-OWNER/token-juicer}"
+REPO="${TOKEN_JUICER_REPO:-coolcoolcraft/token-juicer}"
 VERSION="${TOKEN_JUICER_VERSION:-latest}"
 APP_DEST="/Applications/TokenJuicer.app"
 BIN_DIR="$HOME/.local/bin"
-
-if [ "$REPO" = "OWNER/token-juicer" ]; then
-  echo "⚠️ 请先在脚本中将 OWNER 替换为你的 GitHub 用户名，或通过 TOKEN_JUICER_REPO=user/token-juicer 指定。" >&2
-  exit 1
-fi
 
 if [ "$VERSION" = "latest" ]; then
   DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/TokenJuicer-macos.zip"
