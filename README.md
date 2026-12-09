@@ -80,6 +80,8 @@ uv run juicer tray
 
 ## 四、测试验证
 
+测试套件在私有开发环境中维护，公开仓库不包含 `tests/`。本地开发者可运行：
+
 ```bash
 uv run pytest -q
 ```
