@@ -73,17 +73,3 @@ juicer web               # 启动 Web 控制台（127.0.0.1:8765）
 juicer watches           # 查看续跑任务
 juicer sidecar-install   # 安装远程会话所需的本地桥接组件
 ```
-
-## 从源码运行（可选）
-
-需要 Python 3.12 和 [uv](https://docs.astral.sh/uv/)：
-
-```bash
-git clone https://github.com/coolcoolcraft/token-juicer.git
-cd token-juicer
-uv sync --python 3.12
-uv run juicer doctor
-uv run juicer web
-```
-
-GitHub 仓库：https://github.com/coolcoolcraft/token-juicer
