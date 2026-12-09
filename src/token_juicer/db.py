@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from token_juicer.models import (
+    GoalItem,
     PoolId,
     PoolState,
     RecipeType,
@@ -17,6 +18,8 @@ from token_juicer.models import (
     SessionWatch,
     TaskRecord,
     TaskStatus,
+    WatchJudgement,
+    WatchMode,
     WatchStatus,
 )
 
@@ -134,6 +137,7 @@ class JuicerDB:
                 resume_prompt TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'waiting_reset',
                 min_remaining_pct REAL NOT NULL DEFAULT 15.0,
+                min_weekly_remaining_pct REAL NOT NULL DEFAULT 1.0,
                 auto_repeat_on_limit INTEGER NOT NULL DEFAULT 1,
                 max_resumes INTEGER NOT NULL DEFAULT 5,
                 resume_count INTEGER NOT NULL DEFAULT 0,
@@ -151,8 +155,23 @@ class JuicerDB:
             r["name"]
             for r in self._conn.execute("PRAGMA table_info(session_watches)").fetchall()
         }
-        if "ssh_host" not in cols:
-            self._conn.execute("ALTER TABLE session_watches ADD COLUMN ssh_host TEXT")
+        watch_migrations = (
+            ("ssh_host", "TEXT"),
+            ("min_weekly_remaining_pct", "REAL NOT NULL DEFAULT 1.0"),
+            ("mode", "TEXT NOT NULL DEFAULT 'single'"),
+            ("goal_text", "TEXT"),
+            ("goal_items_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("verify_cmd", "TEXT"),
+            ("pending_next_prompt", "TEXT"),
+            ("last_judged_turn_hash", "TEXT"),
+            ("last_judgement_json", "TEXT"),
+            ("consecutive_no_progress", "INTEGER NOT NULL DEFAULT 0"),
+        )
+        for col_name, col_def in watch_migrations:
+            if col_name not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE session_watches ADD COLUMN {col_name} {col_def}"
+                )
         self._conn.commit()
 
     def _migrate_legacy_pools(self) -> None:
@@ -520,6 +539,16 @@ class JuicerDB:
         ]
 
     def _row_to_watch(self, row: sqlite3.Row) -> SessionWatch:
+        keys = set(row.keys())
+        raw_items = json.loads(row["goal_items_json"] or "[]") if "goal_items_json" in keys else []
+        goal_items = [GoalItem(**item) for item in raw_items if isinstance(item, dict)]
+        raw_judgement = row["last_judgement_json"] if "last_judgement_json" in keys else None
+        last_judgement = (
+            WatchJudgement.model_validate_json(raw_judgement)
+            if raw_judgement
+            else None
+        )
+        raw_mode = row["mode"] if "mode" in keys and row["mode"] else "single"
         return SessionWatch(
             watch_id=row["watch_id"],
             pool_id=PoolId(row["pool_id"]),
@@ -529,8 +558,22 @@ class JuicerDB:
             cwd=row["cwd"],
             model_override=row["model_override"],
             resume_prompt=row["resume_prompt"],
+            mode=WatchMode(raw_mode),
+            goal_text=row["goal_text"] if "goal_text" in keys else None,
+            goal_items=goal_items,
+            verify_cmd=row["verify_cmd"] if "verify_cmd" in keys else None,
+            pending_next_prompt=row["pending_next_prompt"] if "pending_next_prompt" in keys else None,
+            last_judged_turn_hash=row["last_judged_turn_hash"] if "last_judged_turn_hash" in keys else None,
+            last_judgement=last_judgement,
+            consecutive_no_progress=int(row["consecutive_no_progress"]) if "consecutive_no_progress" in keys and row["consecutive_no_progress"] is not None else 0,
             status=WatchStatus(row["status"]),
             min_remaining_pct=float(row["min_remaining_pct"]),
+            min_weekly_remaining_pct=(
+                float(row["min_weekly_remaining_pct"])
+                if "min_weekly_remaining_pct" in keys
+                and row["min_weekly_remaining_pct"] is not None
+                else 1.0
+            ),
             auto_repeat_on_limit=bool(row["auto_repeat_on_limit"]),
             max_resumes=int(row["max_resumes"]),
             resume_count=int(row["resume_count"]),
@@ -540,7 +583,7 @@ class JuicerDB:
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             last_resumed_at=_str_to_dt(row["last_resumed_at"]),
-            ssh_host=row["ssh_host"] if "ssh_host" in row.keys() else None,
+            ssh_host=row["ssh_host"] if "ssh_host" in keys else None,
         )
 
     def create_watch(self, watch: SessionWatch) -> SessionWatch:
@@ -548,11 +591,13 @@ class JuicerDB:
             """
             INSERT INTO session_watches (
                 watch_id, pool_id, provider, session_id, session_title, cwd,
-                model_override, resume_prompt, status, min_remaining_pct,
-                auto_repeat_on_limit, max_resumes, resume_count, wait_until,
-                last_output, last_error, created_at, updated_at, last_resumed_at,
-                ssh_host
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                model_override, resume_prompt, mode, goal_text, goal_items_json,
+                verify_cmd, pending_next_prompt, last_judged_turn_hash,
+                last_judgement_json, consecutive_no_progress, status,
+                min_remaining_pct, min_weekly_remaining_pct, auto_repeat_on_limit,
+                max_resumes, resume_count, wait_until, last_output, last_error,
+                created_at, updated_at, last_resumed_at, ssh_host
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 watch.watch_id,
@@ -563,8 +608,17 @@ class JuicerDB:
                 watch.cwd,
                 watch.model_override,
                 watch.resume_prompt,
+                watch.mode.value,
+                watch.goal_text,
+                json.dumps([g.model_dump() for g in watch.goal_items], ensure_ascii=False),
+                watch.verify_cmd,
+                watch.pending_next_prompt,
+                watch.last_judged_turn_hash,
+                watch.last_judgement.model_dump_json() if watch.last_judgement else None,
+                watch.consecutive_no_progress,
                 watch.status.value,
                 watch.min_remaining_pct,
+                watch.min_weekly_remaining_pct,
                 int(watch.auto_repeat_on_limit),
                 watch.max_resumes,
                 watch.resume_count,
@@ -606,8 +660,12 @@ class JuicerDB:
             """
             UPDATE session_watches SET
                 pool_id = ?, provider = ?, session_id = ?, session_title = ?,
-                cwd = ?, model_override = ?, resume_prompt = ?, status = ?,
-                min_remaining_pct = ?, auto_repeat_on_limit = ?, max_resumes = ?,
+                cwd = ?, model_override = ?, resume_prompt = ?, mode = ?,
+                goal_text = ?, goal_items_json = ?, verify_cmd = ?,
+                pending_next_prompt = ?, last_judged_turn_hash = ?,
+                last_judgement_json = ?, consecutive_no_progress = ?, status = ?,
+                min_remaining_pct = ?, min_weekly_remaining_pct = ?,
+                auto_repeat_on_limit = ?, max_resumes = ?,
                 resume_count = ?, wait_until = ?, last_output = ?, last_error = ?,
                 updated_at = ?, last_resumed_at = ?, ssh_host = ?
             WHERE watch_id = ?
@@ -620,8 +678,17 @@ class JuicerDB:
                 watch.cwd,
                 watch.model_override,
                 watch.resume_prompt,
+                watch.mode.value,
+                watch.goal_text,
+                json.dumps([g.model_dump() for g in watch.goal_items], ensure_ascii=False),
+                watch.verify_cmd,
+                watch.pending_next_prompt,
+                watch.last_judged_turn_hash,
+                watch.last_judgement.model_dump_json() if watch.last_judgement else None,
+                watch.consecutive_no_progress,
                 watch.status.value,
                 watch.min_remaining_pct,
+                watch.min_weekly_remaining_pct,
                 int(watch.auto_repeat_on_limit),
                 watch.max_resumes,
                 watch.resume_count,

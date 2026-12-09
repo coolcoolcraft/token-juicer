@@ -472,6 +472,30 @@ def sidecar_status() -> None:
     console.print("在线" if sidecar_alive() else "离线（未启用或未安装）")
 
 
+@app.command("check-update")
+def check_update(
+    as_json: bool = typer.Option(False, "--json", help="以 JSON 格式输出版本检查结果"),
+) -> None:
+    """检查 GitHub Releases 是否有新版本。"""
+    import json
+
+    from token_juicer.updater import check_for_updates
+
+    info = check_for_updates(force=True)
+    if as_json:
+        print(json.dumps(info, ensure_ascii=False))
+        return
+    if info.get("has_update"):
+        console.print(
+            f"[green]发现新版本 v{info['latest_version']}[/green]"
+            f"（当前 v{info['current_version']}）：{info['release_url']}"
+        )
+    elif info.get("error"):
+        console.print(f"[yellow]检查更新失败：{info['error']}[/yellow]")
+    else:
+        console.print(f"当前已是最新版本 (v{info['current_version']})")
+
+
 @app.command("service-config")
 def service_config(
     write: bool = typer.Option(False, "--write", help="写入当前系统对应的后台定时任务配置文件"),

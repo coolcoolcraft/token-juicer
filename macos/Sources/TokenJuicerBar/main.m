@@ -18,6 +18,7 @@
 @property (nonatomic, assign) NSInteger refreshInterval;
 @property (nonatomic, assign) BOOL launchAtLogin;
 @property (nonatomic, strong, nullable) NSTimer *refreshTimer;
+@property (nonatomic, strong, nullable) NSTimer *actionBannerTimer;
 @property (nonatomic, strong, nullable) NSTask *caffeinateTask;
 @property (nonatomic, assign) BOOL keepAwake;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lastFiveHourPct;
@@ -189,6 +190,56 @@
     });
 }
 
+- (void)showActionMessage:(nullable NSString *)message autoDismiss:(BOOL)autoDismiss {
+    [self.actionBannerTimer invalidate];
+    self.actionBannerTimer = nil;
+    self.actionMessage = message;
+    [self updateUI];
+    if (autoDismiss && message.length > 0) {
+        __weak typeof(self) weakSelf = self;
+        self.actionBannerTimer = [NSTimer scheduledTimerWithTimeInterval:4.5 repeats:NO block:^(NSTimer * _Nonnull timer) {
+            weakSelf.actionMessage = nil;
+            weakSelf.actionBannerTimer = nil;
+            [weakSelf updateUI];
+        }];
+    }
+}
+
+- (void)notifyWatchTickOutput:(NSString *)output previousWatches:(NSArray<TJWatchSummary *> *)prevWatches {
+    if (output.length == 0) return;
+    NSMutableDictionary<NSString *, NSString *> *titlesById = [NSMutableDictionary dictionary];
+    for (TJWatchSummary *w in prevWatches) {
+        if (w.watchId.length > 0 && w.sessionTitle.length > 0) {
+            titlesById[w.watchId] = w.sessionTitle;
+        }
+    }
+    NSArray<NSString *> *lines = [output componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    for (NSString *line in lines) {
+        BOOL completed = [line containsString:@"watch_completed"];
+        BOOL failed = [line containsString:@"watch_failed"];
+        BOOL rateLimited = [line containsString:@"watch_rate_limited"];
+        if (!completed && !failed && !rateLimited) continue;
+
+        NSString *matchedTitle = @"托管会话";
+        for (NSString *wid in titlesById) {
+            if ([line containsString:wid]) {
+                matchedTitle = titlesById[wid];
+                break;
+            }
+        }
+        if (completed) {
+            [self sendNotificationWithTitle:@"✅ TokenJuicer 续跑完成"
+                                    message:[NSString stringWithFormat:@"已自动续跑：%@", matchedTitle]];
+        } else if (failed) {
+            [self sendNotificationWithTitle:@"⚠️ TokenJuicer 续跑失败"
+                                    message:[NSString stringWithFormat:@"%@ 续跑失败，请打开控制台查看", matchedTitle]];
+        } else if (rateLimited) {
+            [self sendNotificationWithTitle:@"⏳ TokenJuicer 再次触发限流"
+                                    message:[NSString stringWithFormat:@"%@ 已自动延后等待下次额度重置", matchedTitle]];
+        }
+    }
+}
+
 - (void)checkWatchesInBackgroundIfNeeded {
     if (self.isCheckingWatches) return;
     BOOL hasPending = NO;
@@ -202,13 +253,20 @@
 
     NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-tick"]];
     if (!t) return;
+    NSArray<TJWatchSummary *> *prevWatches = [self.watches copy];
     self.isCheckingWatches = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        t.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+        NSPipe *outPipe = [NSPipe pipe];
+        t.standardOutput = outPipe;
         t.standardError = [NSFileHandle fileHandleWithNullDevice];
+        NSString *outStr = @"";
         @try {
             if ([t launchAndReturnError:nil]) {
                 [t waitUntilExit];
+                NSData *data = [outPipe.fileHandleForReading readDataToEndOfFile];
+                if (data.length > 0) {
+                    outStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+                }
             }
         } @catch (NSException *ignored) {}
         NSArray<TJWatchSummary *> *updatedWatches = TJLoadActiveWatches();
@@ -216,6 +274,7 @@
             self.watches = updatedWatches;
             self.isCheckingWatches = NO;
             [self updateUI];
+            [self notifyWatchTickOutput:outStr previousWatches:prevWatches];
         });
     });
 }
@@ -275,11 +334,12 @@
 
 - (void)popoverDidToggleKeepAwake:(BOOL)enabled {
     [self setKeepAwake:enabled persist:YES];
-    self.actionMessage = self.keepAwake ? @"过夜值守已开启：插电时 Mac 不会深度休眠，屏幕照常可锁" : @"过夜值守已关闭";
-    [self updateUI];
+    [self showActionMessage:(self.keepAwake ? @"过夜值守已开启：插电时 Mac 不会深度休眠，屏幕照常可锁" : @"过夜值守已关闭")
+                autoDismiss:YES];
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
+    [self.actionBannerTimer invalidate];
     if (self.caffeinateTask.isRunning) [self.caffeinateTask terminate];
 }
 
@@ -351,8 +411,7 @@
 
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSWorkspace sharedWorkspace] openURL:dashURL];
-            self.actionMessage = @"已打开 http://127.0.0.1:8765";
-            [self updateUI];
+            [self showActionMessage:@"已打开 http://127.0.0.1:8765" autoDismiss:YES];
         });
     });
 }
@@ -375,8 +434,7 @@
         if (launched) [t waitUntilExit];
         BOOL ok = launched && (t.terminationStatus == 0);
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.actionMessage = ok ? @"续跑检查完成" : @"续跑检查失败";
-            [self updateUI];
+            [self showActionMessage:(ok ? @"续跑检查完成" : @"续跑检查失败") autoDismiss:YES];
             [self refreshQuotas];
         });
     });
@@ -412,8 +470,7 @@
         if (launched) [t waitUntilExit];
         BOOL ok = launched && (t.terminationStatus == 0);
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.actionMessage = ok ? @"立即续跑已执行" : @"立即续跑失败";
-            [self updateUI];
+            [self showActionMessage:(ok ? @"立即续跑已执行" : @"立即续跑失败") autoDismiss:YES];
             [self refreshQuotas];
         });
     });
@@ -430,9 +487,47 @@
         BOOL launched = [t launchAndReturnError:nil];
         if (launched) [t waitUntilExit];
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.actionMessage = @"已暂停该会话托管";
             self.watches = TJLoadActiveWatches();
-            [self updateUI];
+            [self showActionMessage:@"已暂停该会话托管" autoDismiss:YES];
+        });
+    });
+}
+
+- (void)popoverDidRequestCheckUpdates {
+    NSTask *t = [self makeJuicerTaskWithArguments:@[@"check-update", @"--json"]];
+    if (!t) {
+        [self showActionMessage:@"未找到内置 juicer 命令" autoDismiss:YES];
+        return;
+    }
+    [self showActionMessage:@"正在检查新版本..." autoDismiss:NO];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSPipe *p = [NSPipe pipe];
+        t.standardOutput = p;
+        t.standardError = [NSFileHandle fileHandleWithNullDevice];
+        NSData *data = nil;
+        @try {
+            if ([t launchAndReturnError:nil]) {
+                [t waitUntilExit];
+                data = [p.fileHandleForReading readDataToEndOfFile];
+            }
+        } @catch (NSException *ignored) {}
+        NSDictionary *info = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        BOOL hasUpdate = [info isKindOfClass:[NSDictionary class]] && [info[@"has_update"] boolValue];
+        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.1.0") : @"0.1.0";
+        NSString *latVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_version"] ?: curVer) : curVer;
+        NSString *relUrl = [info isKindOfClass:[NSDictionary class]] ? (info[@"release_url"] ?: @"") : @"";
+        BOOL hasErr = ![info isKindOfClass:[NSDictionary class]] || (info[@"error"] && ![info[@"error"] isKindOfClass:[NSNull class]]);
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (hasUpdate) {
+                [self showActionMessage:[NSString stringWithFormat:@"发现新版本 v%@，正在打开发布页", latVer] autoDismiss:YES];
+                NSURL *u = [NSURL URLWithString:relUrl];
+                if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+            } else if (hasErr) {
+                [self showActionMessage:@"检查更新失败，请稍后重试" autoDismiss:YES];
+            } else {
+                [self showActionMessage:[NSString stringWithFormat:@"当前已是最新版本 (v%@)", curVer] autoDismiss:YES];
+            }
         });
     });
 }

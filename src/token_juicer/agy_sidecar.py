@@ -46,12 +46,11 @@ class SidecarSendResult:
     ok: bool
     delivered: bool = False
     error: str = ""
+    metadata: Optional[dict] = None
 
 
-def send_via_sidecar(
-    conversation_id: str,
-    prompt: str,
-    model: Optional[str] = None,
+def _call_local_sidecar(
+    payload: dict,
     timeout: float = 90.0,
     exchange: Optional[Path] = None,
     poll_interval: float = 0.5,
@@ -66,7 +65,6 @@ def send_via_sidecar(
         return SidecarSendResult(ok=False, error=f"无法创建 sidecar 交换目录: {exc}")
 
     req_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
-    payload = {"conversation_id": conversation_id, "prompt": prompt, "model": model or ""}
     tmp = requests_dir / f"{req_id}.tmp"
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     tmp.replace(requests_dir / f"{req_id}.json")
@@ -85,8 +83,12 @@ def send_via_sidecar(
             except OSError:
                 pass
             if data.get("ok"):
-                return SidecarSendResult(ok=True, delivered=True)
-            return SidecarSendResult(ok=False, error=str(data.get("error") or "sidecar 投递失败"))
+                return SidecarSendResult(
+                    ok=True,
+                    delivered=True,
+                    metadata=data.get("metadata") if isinstance(data.get("metadata"), dict) else None,
+                )
+            return SidecarSendResult(ok=False, error=str(data.get("error") or "sidecar 请求失败"))
         time.sleep(poll_interval)
 
     try:
@@ -94,6 +96,42 @@ def send_via_sidecar(
     except OSError:
         pass
     return SidecarSendResult(ok=False, error=f"sidecar 在 {int(timeout)}s 内无响应")
+
+
+def send_via_sidecar(
+    conversation_id: str,
+    prompt: str,
+    model: Optional[str] = None,
+    timeout: float = 90.0,
+    exchange: Optional[Path] = None,
+    poll_interval: float = 0.5,
+) -> SidecarSendResult:
+    return _call_local_sidecar(
+        {
+            "action": "send_message",
+            "conversation_id": conversation_id,
+            "prompt": prompt,
+            "model": model or "",
+        },
+        timeout=timeout,
+        exchange=exchange,
+        poll_interval=poll_interval,
+    )
+
+
+def get_metadata_via_sidecar(
+    conversation_id: str,
+    timeout: float = 15.0,
+    exchange: Optional[Path] = None,
+    poll_interval: float = 0.25,
+) -> Optional[dict]:
+    res = _call_local_sidecar(
+        {"action": "get_metadata", "conversation_id": conversation_id},
+        timeout=timeout,
+        exchange=exchange,
+        poll_interval=poll_interval,
+    )
+    return res.metadata if res.ok else None
 
 
 def _bundled_bridge_script() -> Path:

@@ -469,6 +469,11 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     NSView *spacer = [[NSView alloc] init];
     [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
 
+    NSButton *updateBtn = [NSButton buttonWithTitle:@"更新" target:self action:@selector(onCheckUpdates:)];
+    updateBtn.controlSize = NSControlSizeSmall;
+    updateBtn.bordered = NO;
+    updateBtn.toolTip = @"检查 GitHub 新版本";
+
     NSButton *quitBtn = [NSButton buttonWithTitle:@"退出" target:self action:@selector(onQuit:)];
     quitBtn.controlSize = NSControlSizeSmall;
     quitBtn.bordered = NO;
@@ -476,6 +481,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     [footer addArrangedSubview:webBtn];
     [footer addArrangedSubview:tickBtn];
     [footer addArrangedSubview:spacer];
+    [footer addArrangedSubview:updateBtn];
     [footer addArrangedSubview:quitBtn];
     [stack addArrangedSubview:footer];
     [footer.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
@@ -598,6 +604,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
 - (void)onPauseWatch:(NSButton *)sender {
     if (sender.identifier.length > 0) [self.delegate popoverDidRequestPauseWatch:sender.identifier];
 }
+- (void)onCheckUpdates:(id)sender { [self.delegate popoverDidRequestCheckUpdates]; }
 - (void)onQuit:(id)sender { [self.delegate popoverDidRequestQuit]; }
 
 @end

@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from token_juicer.config import JuicerConfig
 from token_juicer.engine import JuicerEngine
-from token_juicer.models import PoolId, RecipeType, TaskPriority, WatchStatus
+from token_juicer.models import GoalItem, PoolId, RecipeType, TaskPriority, WatchMode, WatchStatus
 from token_juicer.recipes import enqueue_recipe
 from token_juicer.report import generate_morning_report
 from token_juicer.sessions import list_external_sessions, list_product_sessions
@@ -50,17 +52,96 @@ class CreateWatchRequest(BaseModel):
     model_override: Optional[str] = None
     resume_prompt: str = "额度已重置，请基于当前进度继续完成刚才未完成的任务。"
     min_remaining_pct: float = 15.0
+    min_weekly_remaining_pct: float = 1.0
     auto_repeat_on_limit: bool = True
     max_resumes: int = 5
-    wait_for_next_reset: bool = True
+    wait_for_next_reset: bool = False
+    ssh_host: Optional[str] = None
+    mode: WatchMode = WatchMode.SINGLE
+    goal_text: Optional[str] = None
+    goal_items: list[GoalItem] = []
+    verify_cmd: Optional[str] = None
+    initial_status: Optional[WatchStatus] = None
+
+
+class UpdateWatchRequest(BaseModel):
+    pool_id: Optional[PoolId] = None
+    session_title: Optional[str] = None
+    resume_prompt: Optional[str] = None
+    min_remaining_pct: Optional[float] = None
+    min_weekly_remaining_pct: Optional[float] = None
+    max_resumes: Optional[int] = None
+    wait_for_next_reset: Optional[bool] = None
+    mode: Optional[WatchMode] = None
+    goal_text: Optional[str] = None
+    goal_items: Optional[list[GoalItem]] = None
+    verify_cmd: Optional[str] = None
+
+
+class ExtractGoalRequest(BaseModel):
+    pool_id: PoolId
+    session_id: str
+    session_title: str = ""
     ssh_host: Optional[str] = None
 
 
-def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> FastAPI:
+class UpdateJudgeSettingsRequest(BaseModel):
+    codex_judge_model: Optional[str] = None
+    antigravity_judge_model: Optional[str] = None
+    judge_confidence_threshold: Optional[float] = None
+
+
+class InstallSidecarRequest(BaseModel):
+    ssh_host: Optional[str] = None
+
+
+def create_app(
+    config: Optional[JuicerConfig] = None,
+    dry_run: bool = False,
+    watch_interval_seconds: int = 60,
+    enable_background_watcher: Optional[bool] = None,
+) -> FastAPI:
     cfg = config or JuicerConfig.load()
     engine = JuicerEngine(cfg, dry_run=dry_run)
+    bg_watcher_enabled = (not dry_run) if enable_background_watcher is None else enable_background_watcher
+    watch_lock = threading.Lock()
+    stop_event = threading.Event()
 
-    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.1.0")
+    def _has_active_watches() -> bool:
+        return bool(
+            engine.db.list_watches(status=WatchStatus.WAITING_RESET, limit=1)
+            or engine.db.list_watches(status=WatchStatus.OBSERVING, limit=1)
+        )
+
+    def _run_watch_check_bg(run_probes: bool = False) -> None:
+        if not watch_lock.acquire(blocking=False):
+            return
+        try:
+            if _has_active_watches():
+                engine.check_watches(run_probes=run_probes)
+        except Exception:
+            pass
+        finally:
+            watch_lock.release()
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        worker: Optional[threading.Thread] = None
+        if bg_watcher_enabled and watch_interval_seconds > 0:
+            def _loop() -> None:
+                while not stop_event.wait(float(watch_interval_seconds)):
+                    _run_watch_check_bg(run_probes=True)
+
+            worker = threading.Thread(target=_loop, name="juicer-watch-loop", daemon=True)
+            worker.start()
+        try:
+            yield
+        finally:
+            stop_event.set()
+            if worker is not None:
+                worker.join(timeout=2.0)
+
+    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.0", lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -109,9 +190,14 @@ def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> 
     @app.post("/api/probe")
     def run_probe() -> dict:
         readings = engine.probe_chain.sync_pools(engine.db)
+        watch_actions = []
+        if _has_active_watches():
+            with watch_lock:
+                watch_actions = engine.check_watches(run_probes=False)
         return {
             "synced": len(readings),
             "readings": [r.model_dump(mode="json") for r in readings],
+            "watch_actions": watch_actions,
         }
 
     @app.get("/api/tasks")
@@ -197,9 +283,38 @@ def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> 
 
     @app.get("/api/sidecar")
     def sidecar_state() -> dict:
-        from token_juicer.agy_sidecar import sidecar_alive
+        from token_juicer.agy_sidecar import sidecar_alive, sidecar_dir
 
-        return {"alive": sidecar_alive()}
+        return {
+            "alive": sidecar_alive(),
+            "installed": (sidecar_dir() / "sidecar.json").is_file(),
+        }
+
+    @app.post("/api/sidecar/install")
+    def sidecar_install(req: Optional[InstallSidecarRequest] = None) -> dict:
+        from token_juicer.agy_sidecar import (
+            install_remote_sidecar,
+            install_sidecar,
+            remote_sidecar_alive,
+            sidecar_alive,
+        )
+
+        ssh_host = (req.ssh_host or "").strip() if req else ""
+        try:
+            if ssh_host:
+                target = install_remote_sidecar(ssh_host)
+                alive = remote_sidecar_alive(ssh_host)
+                return {"ok": True, "ssh_host": ssh_host, "path": target, "alive": alive}
+            target_path = install_sidecar()
+            return {"ok": True, "ssh_host": None, "path": str(target_path), "alive": sidecar_alive()}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/version")
+    def get_version(force: bool = False) -> dict:
+        from token_juicer.updater import check_for_updates
+
+        return check_for_updates(force=force)
 
     @app.get("/api/providers")
     def list_providers() -> dict:
@@ -221,13 +336,96 @@ def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> 
             "providers": items,
         }
 
+    @app.post("/api/sessions/extract-goal")
+    def extract_session_goal(req: ExtractGoalRequest) -> dict:
+        goal_text, items = engine.extract_session_goal(
+            pool_id=req.pool_id,
+            session_id=req.session_id,
+            session_title=req.session_title,
+            ssh_host=(req.ssh_host or "").strip() or None,
+        )
+        return {
+            "goal_text": goal_text,
+            "items": [i.model_dump(mode="json") for i in items],
+        }
+
+    @app.get("/api/settings/judge")
+    def get_judge_settings() -> dict:
+        models: dict[str, list[dict[str, str]]] = {}
+        for plugin in engine.registry.list_providers():
+            models[plugin.provider_id] = plugin.list_available_models()
+        return {
+            "codex_judge_model": engine.config.codex_judge_model,
+            "antigravity_judge_model": engine.config.antigravity_judge_model,
+            "judge_confidence_threshold": engine.config.judge_confidence_threshold,
+            "models": models,
+        }
+
+    @app.patch("/api/settings/judge")
+    def update_judge_settings(req: UpdateJudgeSettingsRequest) -> dict:
+        if req.codex_judge_model is not None:
+            engine.config.codex_judge_model = req.codex_judge_model.strip() or None
+        if req.antigravity_judge_model is not None:
+            engine.config.antigravity_judge_model = req.antigravity_judge_model.strip() or None
+        if req.judge_confidence_threshold is not None:
+            engine.config.judge_confidence_threshold = max(
+                0.5, min(1.0, float(req.judge_confidence_threshold))
+            )
+        engine.config.save_judge_settings()
+        return {
+            "codex_judge_model": engine.config.codex_judge_model,
+            "antigravity_judge_model": engine.config.antigravity_judge_model,
+            "judge_confidence_threshold": engine.config.judge_confidence_threshold,
+        }
+
     @app.get("/api/watches")
     def list_watches() -> dict:
         items = engine.db.list_watches(limit=50)
         return {"watches": [w.model_dump(mode="json") for w in items]}
 
     @app.post("/api/watches")
-    def create_watch(req: CreateWatchRequest) -> dict:
+    def create_watch(req: CreateWatchRequest, background_tasks: BackgroundTasks) -> dict:
+        norm_ssh = (req.ssh_host or "").strip() or None
+        norm_verify = (req.verify_cmd or "").strip() or None
+        norm_goal_text = (req.goal_text or "").strip() or None
+        target_status = req.initial_status or WatchStatus.WAITING_RESET
+        should_check_now = (
+            bg_watcher_enabled
+            and not req.wait_for_next_reset
+            and target_status in (WatchStatus.OBSERVING, WatchStatus.WAITING_RESET)
+        )
+        existing = next(
+            (
+                w
+                for w in engine.db.list_watches(limit=200)
+                if w.session_id == req.session_id
+                and (w.ssh_host or None) == norm_ssh
+                and w.status in (WatchStatus.WAITING_RESET, WatchStatus.OBSERVING, WatchStatus.PAUSED, WatchStatus.NEEDS_ATTENTION)
+            ),
+            None,
+        )
+        if existing is not None:
+            existing.pool_id = req.pool_id
+            existing.session_title = req.session_title
+            existing.resume_prompt = req.resume_prompt
+            existing.min_remaining_pct = req.min_remaining_pct
+            existing.min_weekly_remaining_pct = req.min_weekly_remaining_pct
+            existing.max_resumes = req.max_resumes
+            existing.mode = req.mode
+            existing.goal_text = norm_goal_text
+            existing.goal_items = req.goal_items
+            existing.verify_cmd = norm_verify
+            existing.consecutive_no_progress = 0
+            existing.last_judged_turn_hash = None
+            if not req.wait_for_next_reset:
+                existing.wait_until = None
+            existing.status = target_status
+            existing.updated_at = datetime.now().astimezone()
+            engine.db.update_watch(existing)
+            if should_check_now:
+                background_tasks.add_task(_run_watch_check_bg, False)
+            return {"watch": existing.model_dump(mode="json"), "deduplicated": True}
+
         watch = engine.create_session_watch(
             pool_id=req.pool_id,
             provider=req.provider,
@@ -237,16 +435,63 @@ def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> 
             cwd=req.cwd or None,
             model_override=req.model_override or None,
             min_remaining_pct=req.min_remaining_pct,
+            min_weekly_remaining_pct=req.min_weekly_remaining_pct,
             auto_repeat_on_limit=req.auto_repeat_on_limit,
             max_resumes=req.max_resumes,
             wait_for_next_reset=req.wait_for_next_reset,
-            ssh_host=req.ssh_host or None,
+            ssh_host=norm_ssh,
+            mode=req.mode,
+            goal_text=norm_goal_text,
+            goal_items=req.goal_items,
+            verify_cmd=norm_verify,
+            initial_status=target_status,
         )
-        return {"watch": watch.model_dump(mode="json")}
+        if should_check_now:
+            background_tasks.add_task(_run_watch_check_bg, False)
+        return {"watch": watch.model_dump(mode="json"), "deduplicated": False}
+
+    @app.patch("/api/watches/{watch_id}")
+    def update_watch(watch_id: str, req: UpdateWatchRequest) -> dict:
+        w = engine.db.get_watch(watch_id)
+        if w is None:
+            raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
+        if req.pool_id is not None:
+            w.pool_id = req.pool_id
+        if req.session_title is not None and req.session_title.strip():
+            w.session_title = req.session_title.strip()
+        if req.resume_prompt is not None and req.resume_prompt.strip():
+            w.resume_prompt = req.resume_prompt.strip()
+        if req.min_remaining_pct is not None:
+            w.min_remaining_pct = req.min_remaining_pct
+        if req.min_weekly_remaining_pct is not None:
+            w.min_weekly_remaining_pct = req.min_weekly_remaining_pct
+        if req.max_resumes is not None:
+            w.max_resumes = req.max_resumes
+        if req.mode is not None:
+            w.mode = req.mode
+        if req.goal_text is not None:
+            w.goal_text = req.goal_text.strip() or None
+        if req.goal_items is not None:
+            w.goal_items = req.goal_items
+        if req.verify_cmd is not None:
+            w.verify_cmd = req.verify_cmd.strip() or None
+        if req.wait_for_next_reset is not None:
+            if not req.wait_for_next_reset:
+                w.wait_until = None
+            elif w.wait_until is None:
+                pool = engine.db.get_pool(w.pool_id)
+                if pool and pool.window_reset_at:
+                    w.wait_until = pool.window_reset_at
+        elif req.min_remaining_pct is not None or req.min_weekly_remaining_pct is not None:
+            w.wait_until = None
+        w.updated_at = datetime.now().astimezone()
+        engine.db.update_watch(w)
+        return {"watch": w.model_dump(mode="json")}
 
     @app.post("/api/watches/tick")
     def tick_watches() -> dict:
-        actions = engine.check_watches()
+        with watch_lock:
+            actions = engine.check_watches()
         return {"actions": actions}
 
     @app.post("/api/watches/{watch_id}/pause")
@@ -260,20 +505,46 @@ def create_app(config: Optional[JuicerConfig] = None, dry_run: bool = False) -> 
         return {"watch": w.model_dump(mode="json")}
 
     @app.post("/api/watches/{watch_id}/resume")
-    def resume_watch(watch_id: str) -> dict:
+    def resume_watch(watch_id: str, background_tasks: BackgroundTasks) -> dict:
         w = engine.db.get_watch(watch_id)
         if w is None:
             raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
-        w.status = WatchStatus.WAITING_RESET
+        w.status = WatchStatus.OBSERVING if w.mode == WatchMode.AUTONOMOUS else WatchStatus.WAITING_RESET
+        w.consecutive_no_progress = 0
+        w.last_judged_turn_hash = None
+        w.last_error = None
         w.updated_at = datetime.now().astimezone()
         engine.db.update_watch(w)
+        if bg_watcher_enabled:
+            background_tasks.add_task(_run_watch_check_bg, False)
+        return {"watch": w.model_dump(mode="json")}
+
+    @app.post("/api/watches/{watch_id}/complete")
+    def complete_watch(watch_id: str) -> dict:
+        w = engine.db.get_watch(watch_id)
+        if w is None:
+            raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
+        now = datetime.now().astimezone()
+        w.status = WatchStatus.COMPLETED
+        w.wait_until = None
+        w.pending_next_prompt = None
+        w.last_error = None
+        w.updated_at = now
+        engine.db.update_watch(w)
+        engine.db.log_event(
+            event_type="watch_completed",
+            message=f"用户手动标记托管完成: {w.session_title} ({w.watch_id})",
+            pool_id=w.pool_id,
+            now=now,
+        )
         return {"watch": w.model_dump(mode="json")}
 
     @app.post("/api/watches/{watch_id}/run-now")
     def run_watch_now(watch_id: str) -> dict:
         if engine.db.get_watch(watch_id) is None:
             raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
-        actions = engine.check_watches(force_watch_id=watch_id)
+        with watch_lock:
+            actions = engine.check_watches(force_watch_id=watch_id)
         return {"actions": actions}
 
     @app.delete("/api/watches/{watch_id}")

@@ -19,15 +19,18 @@ from token_juicer.drivers import (
     MockDriver,
 )
 from token_juicer.models import (
+    GoalItem,
     PoolDecision,
     PoolEvaluation,
     PoolId,
     RecipeType,
     RunRecord,
+    SessionSnapshot,
     SessionWatch,
     TaskPriority,
     TaskRecord,
     TaskStatus,
+    WatchMode,
     WatchStatus,
 )
 from token_juicer.platform import get_platform
@@ -36,6 +39,7 @@ from token_juicer.providers import ProviderRegistry, default_registry
 from token_juicer.recipes import enqueue_recipe
 from token_juicer.sandbox import HarvestResult, WorktreeSandbox
 from token_juicer.scheduler import HumanActivityMonitor, evaluate_pool
+from token_juicer.supervisor import evaluate_watch_step, extract_goal
 
 
 class JuicerEngine:
@@ -203,7 +207,10 @@ class JuicerEngine:
             outcome = self._execute_task(task, ev, ts)
             actions.append(outcome)
 
-        if self.db.list_watches(status=WatchStatus.WAITING_RESET, limit=1):
+        if (
+            self.db.list_watches(status=WatchStatus.WAITING_RESET, limit=1)
+            or self.db.list_watches(status=WatchStatus.OBSERVING, limit=1)
+        ):
             actions.extend(self.check_watches(now=ts, run_probes=False))
 
         return actions
@@ -216,6 +223,38 @@ class JuicerEngine:
     def _notify_macos(self, title: str, message: str) -> None:
         self._notify(title, message)
 
+    def _provider_for_pool(self, pool_id: PoolId):
+        for plugin in self.registry.list_providers():
+            if any(s.pool_id == pool_id for s in plugin.pool_specs(self.config)):
+                return plugin
+        return None
+
+    def _judge_model_for_pool(self, pool_id: PoolId) -> Optional[str]:
+        if pool_id == PoolId.CODEX_5H:
+            return self.config.codex_judge_model
+        if pool_id in (PoolId.ANTIGRAVITY_GEMINI, PoolId.ANTIGRAVITY_3P):
+            return self.config.antigravity_judge_model
+        return None
+
+    def extract_session_goal(
+        self,
+        pool_id: PoolId,
+        session_id: str,
+        session_title: str,
+        ssh_host: Optional[str] = None,
+    ) -> tuple[str, list[GoalItem]]:
+        plugin = self._provider_for_pool(pool_id)
+        if plugin is None or self.dry_run:
+            return extract_goal(session_title, "", None, None)
+        snapshot = plugin.inspect_session(session_id, ssh_host=ssh_host)
+        judge_model = self._judge_model_for_pool(pool_id)
+        return extract_goal(
+            session_title=session_title,
+            recent_turns=snapshot.recent_turns,
+            judge_fn=plugin.run_judge_prompt if judge_model else None,
+            judge_model=judge_model,
+        )
+
     def create_session_watch(
         self,
         pool_id: PoolId,
@@ -226,10 +265,16 @@ class JuicerEngine:
         cwd: Optional[str] = None,
         model_override: Optional[str] = None,
         min_remaining_pct: float = 15.0,
+        min_weekly_remaining_pct: float = 1.0,
         auto_repeat_on_limit: bool = True,
         max_resumes: int = 5,
-        wait_for_next_reset: bool = True,
+        wait_for_next_reset: bool = False,
         ssh_host: Optional[str] = None,
+        mode: WatchMode = WatchMode.SINGLE,
+        goal_text: Optional[str] = None,
+        goal_items: Optional[list[GoalItem]] = None,
+        verify_cmd: Optional[str] = None,
+        initial_status: WatchStatus = WatchStatus.WAITING_RESET,
         now: Optional[datetime] = None,
     ) -> SessionWatch:
         ts = now or datetime.now().astimezone()
@@ -248,19 +293,24 @@ class JuicerEngine:
             cwd=cwd,
             model_override=model_override,
             resume_prompt=resume_prompt,
-            status=WatchStatus.WAITING_RESET,
+            status=initial_status,
             min_remaining_pct=min_remaining_pct,
+            min_weekly_remaining_pct=min_weekly_remaining_pct,
             auto_repeat_on_limit=auto_repeat_on_limit,
             max_resumes=max_resumes,
             wait_until=wait_until,
             created_at=ts,
             updated_at=ts,
             ssh_host=ssh_host,
+            mode=mode,
+            goal_text=goal_text,
+            goal_items=goal_items or [],
+            verify_cmd=verify_cmd,
         )
         self.db.create_watch(watch)
         self.db.log_event(
             event_type="watch_created",
-            message=f"已托管会话续跑 `{watch.session_title}` ({watch.session_id[:8]}...) -> {pool_id.value}",
+            message=f"已托管会话续跑 `{watch.session_title}` ({watch.session_id[:8]}...) -> {pool_id.value} [{mode.value}]",
             pool_id=pool_id,
             now=ts,
         )
@@ -281,6 +331,7 @@ class JuicerEngine:
             watches = [single] if single is not None else []
         else:
             watches = self.db.list_watches(status=WatchStatus.WAITING_RESET, limit=50)
+            watches.extend(self.db.list_watches(status=WatchStatus.OBSERVING, limit=50))
 
         actions: list[dict] = []
         for watch in watches:
@@ -303,12 +354,143 @@ class JuicerEngine:
             ev = evaluate_pool(pool, self.config, ts, human_active=False)
             self.db.update_pool(pool)
 
-            if not is_forced:
-                if ev.clamped_by_weekly or (
-                    ev.weekly_remaining_pct is not None and ev.weekly_remaining_pct <= 0.0
-                ):
-                    if pool.weekly_reset_at and pool.weekly_reset_at > ts:
+            prompt_to_send = watch.pending_next_prompt or watch.resume_prompt
+
+            if not is_forced and watch.mode == WatchMode.AUTONOMOUS:
+                plugin = self._provider_for_pool(watch.pool_id)
+                if plugin is not None and not self.dry_run:
+                    snapshot = plugin.inspect_session(watch.session_id, ssh_host=watch.ssh_host)
+                else:
+                    snapshot = SessionSnapshot(session_id=watch.session_id, provider=watch.provider)
+
+                judge_model = self._judge_model_for_pool(watch.pool_id)
+                judge_fn = (plugin.run_judge_prompt if (plugin and judge_model and not self.dry_run) else None)
+                step = evaluate_watch_step(
+                    watch=watch,
+                    pool_eval=ev,
+                    snapshot=snapshot,
+                    config=self.config,
+                    judge_fn=judge_fn,
+                    judge_model=judge_model,
+                    now=ts,
+                )
+                if step.goal_items is not None:
+                    watch.goal_items = step.goal_items
+                if step.judgement is not None:
+                    watch.last_judgement = step.judgement
+                if step.turn_hash_seen:
+                    watch.last_judged_turn_hash = step.turn_hash_seen
+
+                if step.kind == "skip_running":
+                    if step.goal_items is not None or step.judgement is not None or step.turn_hash_seen:
+                        watch.updated_at = ts
+                        self.db.update_watch(watch)
+                    actions.append({
+                        "watch_id": watch.watch_id,
+                        "pool_id": watch.pool_id.value,
+                        "action": "observing_running",
+                        "reason": step.reason,
+                    })
+                    continue
+                if step.kind == "human_takeover":
+                    watch.status = WatchStatus.PAUSED
+                    watch.last_error = step.reason
+                    watch.updated_at = ts
+                    self.db.update_watch(watch)
+                    self.db.log_event(
+                        event_type="watch_human_takeover",
+                        message=f"真人已接管会话 {watch.session_title}，自动暂停托管",
+                        pool_id=watch.pool_id,
+                        now=ts,
+                    )
+                    self._notify("TokenJuicer 检测到真人接管", f"[{watch.pool_id.value}] {watch.session_title} 已自动暂停托管")
+                    actions.append({
+                        "watch_id": watch.watch_id,
+                        "pool_id": watch.pool_id.value,
+                        "action": "human_takeover",
+                        "reason": step.reason,
+                    })
+                    continue
+                if step.kind == "wait_quota":
+                    watch.status = WatchStatus.WAITING_RESET
+                    if ev.clamped_by_weekly and pool.weekly_reset_at and pool.weekly_reset_at > ts:
                         watch.wait_until = pool.weekly_reset_at + timedelta(seconds=60)
+                    elif pool.window_reset_at and pool.window_reset_at > ts:
+                        watch.wait_until = pool.window_reset_at + timedelta(seconds=30)
+                    watch.last_error = step.reason
+                    watch.updated_at = ts
+                    self.db.update_watch(watch)
+                    actions.append({
+                        "watch_id": watch.watch_id,
+                        "pool_id": watch.pool_id.value,
+                        "action": "waiting_quota",
+                        "reason": step.reason,
+                    })
+                    continue
+                if step.kind == "done":
+                    watch.status = WatchStatus.COMPLETED
+                    watch.last_error = None
+                    watch.wait_until = None
+                    watch.pending_next_prompt = None
+                    watch.updated_at = ts
+                    self.db.update_watch(watch)
+                    self.db.log_event(
+                        event_type="watch_completed",
+                        message=f"自主托管目标全部完成: {watch.session_title} ({watch.watch_id})",
+                        pool_id=watch.pool_id,
+                        now=ts,
+                    )
+                    self._notify("TokenJuicer 托管任务全部完成", f"[{watch.pool_id.value}] {watch.session_title}")
+                    actions.append({
+                        "watch_id": watch.watch_id,
+                        "pool_id": watch.pool_id.value,
+                        "action": "watch_completed",
+                        "reason": step.reason,
+                    })
+                    continue
+                if step.kind == "needs_attention":
+                    watch.status = WatchStatus.NEEDS_ATTENTION
+                    watch.last_error = step.reason
+                    watch.updated_at = ts
+                    self.db.update_watch(watch)
+                    self.db.log_event(
+                        event_type="watch_needs_attention",
+                        message=f"托管需人工确认 {watch.session_title}: {step.reason[:180]}",
+                        pool_id=watch.pool_id,
+                        now=ts,
+                    )
+                    self._notify("TokenJuicer 托管需人工确认", f"[{watch.pool_id.value}] {watch.session_title}: {step.reason[:80]}")
+                    actions.append({
+                        "watch_id": watch.watch_id,
+                        "pool_id": watch.pool_id.value,
+                        "action": "needs_attention",
+                        "reason": step.reason,
+                    })
+                    continue
+                if step.kind == "send_resume":
+                    prompt_to_send = step.prompt_to_send or watch.resume_prompt
+                    watch.pending_next_prompt = prompt_to_send
+                    if step.no_progress_increment:
+                        watch.consecutive_no_progress += 1
+                    else:
+                        watch.consecutive_no_progress = 0
+
+            if not is_forced and watch.mode == WatchMode.SINGLE:
+                weekly_below_threshold = (
+                    ev.weekly_remaining_pct is not None
+                    and (
+                        ev.weekly_remaining_pct <= 0.0
+                        or ev.weekly_remaining_pct < watch.min_weekly_remaining_pct
+                    )
+                )
+                if ev.clamped_by_weekly or weekly_below_threshold:
+                    est_weekly_wait = (
+                        pool.weekly_reset_at + timedelta(seconds=60)
+                        if pool.weekly_reset_at and pool.weekly_reset_at > ts
+                        else None
+                    )
+                    if watch.wait_until is not None and est_weekly_wait is not None:
+                        watch.wait_until = est_weekly_wait
                         watch.updated_at = ts
                         self.db.update_watch(watch)
                     actions.append(
@@ -316,14 +498,25 @@ class JuicerEngine:
                             "watch_id": watch.watch_id,
                             "pool_id": watch.pool_id.value,
                             "action": "waiting_weekly_reset",
-                            "wait_until": watch.wait_until.isoformat() if watch.wait_until else None,
+                            "weekly_remaining_pct": ev.weekly_remaining_pct,
+                            "min_weekly_remaining_pct": watch.min_weekly_remaining_pct,
+                            "wait_until": (
+                                watch.wait_until.isoformat()
+                                if watch.wait_until
+                                else (est_weekly_wait.isoformat() if est_weekly_wait else None)
+                            ),
                         }
                     )
                     continue
 
                 if ev.window_remaining_pct < watch.min_remaining_pct:
-                    if pool.window_reset_at and pool.window_reset_at > ts:
-                        watch.wait_until = pool.window_reset_at + timedelta(seconds=30)
+                    est_window_wait = (
+                        pool.window_reset_at + timedelta(seconds=30)
+                        if pool.window_reset_at and pool.window_reset_at > ts
+                        else None
+                    )
+                    if watch.wait_until is not None and est_window_wait is not None:
+                        watch.wait_until = est_window_wait
                         watch.updated_at = ts
                         self.db.update_watch(watch)
                     actions.append(
@@ -332,27 +525,39 @@ class JuicerEngine:
                             "pool_id": watch.pool_id.value,
                             "action": "waiting_quota",
                             "remaining_pct": ev.window_remaining_pct,
-                            "wait_until": watch.wait_until.isoformat() if watch.wait_until else None,
+                            "min_remaining_pct": watch.min_remaining_pct,
+                            "wait_until": (
+                                watch.wait_until.isoformat()
+                                if watch.wait_until
+                                else (est_window_wait.isoformat() if est_window_wait else None)
+                            ),
                         }
                     )
                     continue
 
-                if watch.wait_until is not None and ts < watch.wait_until:
-                    clearly_reset = (
-                        pool.window_reset_at is not None
-                        and pool.window_reset_at > watch.wait_until + timedelta(minutes=30)
-                        and ev.window_remaining_pct >= max(watch.min_remaining_pct, 80.0)
+            if not is_forced and watch.status == WatchStatus.WAITING_RESET and watch.wait_until is not None and ts < watch.wait_until:
+                fresh_full_reset = (
+                    ev.window_remaining_pct >= 99.0
+                    and (
+                        pool.window_reset_at is None
+                        or (pool.window_reset_at - ts) > timedelta(hours=4, minutes=45)
                     )
-                    if not clearly_reset:
-                        actions.append(
-                            {
-                                "watch_id": watch.watch_id,
-                                "pool_id": watch.pool_id.value,
-                                "action": "waiting_until",
-                                "wait_until": watch.wait_until.isoformat(),
-                            }
-                        )
-                        continue
+                )
+                clearly_reset = fresh_full_reset or (
+                    pool.window_reset_at is not None
+                    and pool.window_reset_at > watch.wait_until + timedelta(minutes=30)
+                    and ev.window_remaining_pct >= max(watch.min_remaining_pct, 80.0)
+                )
+                if not clearly_reset:
+                    actions.append(
+                        {
+                            "watch_id": watch.watch_id,
+                            "pool_id": watch.pool_id.value,
+                            "action": "waiting_until",
+                            "wait_until": watch.wait_until.isoformat(),
+                        }
+                    )
+                    continue
 
             watch.status = WatchStatus.RUNNING
             watch.updated_at = ts
@@ -360,7 +565,7 @@ class JuicerEngine:
 
             res = driver.resume_session(
                 session_id=watch.session_id,
-                prompt=watch.resume_prompt,
+                prompt=prompt_to_send,
                 cwd=Path(watch.cwd) if watch.cwd else None,
                 timeout=self.config.max_task_timeout_seconds,
                 model_tier=watch.model_override,
@@ -416,7 +621,14 @@ class JuicerEngine:
             elif res.ok:
                 watch.resume_count += 1
                 watch.last_resumed_at = ts
-                watch.status = WatchStatus.COMPLETED
+                if watch.mode == WatchMode.AUTONOMOUS:
+                    watch.status = WatchStatus.OBSERVING
+                    ev_type = "watch_resumed_observing"
+                    act_name = "watch_resumed_observing"
+                else:
+                    watch.status = WatchStatus.COMPLETED
+                    ev_type = "watch_completed"
+                    act_name = "watch_completed"
                 output_body = (
                     f"[{res.resume_note}]\n{res.output}" if res.resume_note else res.output
                 )
@@ -438,20 +650,21 @@ class JuicerEngine:
                 self.db.update_pool(pool)
 
                 self.db.log_event(
-                    event_type="watch_completed",
-                    message=f"会话断点续跑完成: {watch.session_title} ({watch.watch_id})",
+                    event_type=ev_type,
+                    message=f"会话续跑已投递 ({watch.mode.value}): {watch.session_title} ({watch.watch_id})",
                     pool_id=watch.pool_id,
                     now=ts,
                 )
-                self._notify_macos(
-                    "TokenJuicer 会话续跑完成",
-                    f"[{watch.pool_id.value}] {watch.session_title}",
-                )
+                if watch.status == WatchStatus.COMPLETED:
+                    self._notify_macos(
+                        "TokenJuicer 会话续跑完成",
+                        f"[{watch.pool_id.value}] {watch.session_title}",
+                    )
                 actions.append(
                     {
                         "watch_id": watch.watch_id,
                         "pool_id": watch.pool_id.value,
-                        "action": "watch_completed",
+                        "action": act_name,
                     }
                 )
             elif res.busy:

@@ -41,10 +41,33 @@ def handle_request(agentapi: str, req_file: Path, results_dir: Path) -> None:
     result = {"ok": False, "request_id": req_id, "ts": time.time()}
     try:
         req = json.loads(req_file.read_text(encoding="utf-8"))
+        action = str(req.get("action") or "send_message").strip()
         cid = str(req.get("conversation_id") or "").strip()
         prompt = str(req.get("prompt") or "")
         model = str(req.get("model") or "").strip()
-        if not cid or not prompt:
+        if action == "get_metadata":
+            if not cid:
+                result["error"] = "missing conversation_id"
+            else:
+                proc = subprocess.run(
+                    [agentapi, "get-conversation-metadata", cid],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                result["returncode"] = proc.returncode
+                result["stdout"] = proc.stdout.strip()[:8000]
+                result["stderr"] = proc.stderr.strip()[:2000]
+                result["ok"] = proc.returncode == 0
+                if result["ok"]:
+                    try:
+                        result["metadata"] = json.loads(proc.stdout.strip())
+                    except ValueError:
+                        result["metadata"] = {}
+                else:
+                    result["error"] = (proc.stdout or proc.stderr).strip()[:500]
+        elif not cid or not prompt:
             result["error"] = "missing conversation_id or prompt"
         else:
             cmd = [agentapi, "send-message", "--as-user"]

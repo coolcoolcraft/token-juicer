@@ -31,6 +31,7 @@ class TrayController:
         self.dry_run = dry_run
         self._web_starter = web_starter
         self.keep_awake = False
+        self.auto_start = self.platform.is_startup_enabled()
         self._web_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
@@ -78,9 +79,19 @@ class TrayController:
             self.keep_awake = False
         return self.keep_awake
 
+    def toggle_auto_start(self, enabled: Optional[bool] = None) -> bool:
+        target = (not self.auto_start) if enabled is None else enabled
+        self.auto_start = self.platform.set_startup_enabled(target)
+        return self.auto_start
+
     def run_watch_tick(self) -> list[dict]:
         with self._lock:
             return self.engine.check_watches()
+
+    def check_updates(self, force: bool = True) -> dict:
+        from token_juicer.updater import check_for_updates
+
+        return check_for_updates(force=force)
 
     def ensure_web_server(self) -> None:
         if self._web_thread is not None and self._web_thread.is_alive():
@@ -167,9 +178,36 @@ def run_tray(
                 _on_toggle_awake,
                 checked=lambda _item: controller.keep_awake,
             ),
+            pystray.MenuItem(
+                "开机自启",
+                _on_toggle_auto_start,
+                checked=lambda _item: controller.auto_start,
+            ),
+            pystray.MenuItem("检查更新", _on_check_updates),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", _on_quit),
         )
+
+    def _notify(title: str, message: str) -> None:
+        ic = icon_holder.get("icon")
+        try:
+            if ic is not None:
+                ic.notify(message, title)
+                return
+        except Exception:
+            pass
+        controller.platform.notify(title, message)
+
+    def _notify_watch_actions(actions: list[dict]) -> None:
+        for act in actions:
+            kind = act.get("action")
+            wid = act.get("watch_id", "")
+            if kind == "watch_completed":
+                _notify("TokenJuicer · 续跑完成", f"托管会话 {wid} 已自动续跑完成")
+            elif kind == "watch_failed":
+                _notify("TokenJuicer · 续跑失败", f"托管会话 {wid} 续跑失败，请打开控制台查看")
+            elif kind == "watch_rate_limited":
+                _notify("TokenJuicer · 再次限流", f"托管会话 {wid} 触发限流，已等待下次重置")
 
     def _sync_icon_ui() -> None:
         ic = icon_holder.get("icon")
@@ -183,13 +221,31 @@ def run_tray(
         _sync_icon_ui()
 
     def _on_watch_tick(_icon, _item) -> None:
-        controller.run_watch_tick()
+        actions = controller.run_watch_tick()
+        _notify_watch_actions(actions)
         controller.refresh_status(run_probes=False)
         _sync_icon_ui()
 
     def _on_toggle_awake(_icon, _item) -> None:
         controller.toggle_keep_awake()
         _sync_icon_ui()
+
+    def _on_toggle_auto_start(_icon, _item) -> None:
+        controller.toggle_auto_start()
+        _sync_icon_ui()
+
+    def _on_check_updates(_icon, _item) -> None:
+        info = controller.check_updates(force=True)
+        if info.get("has_update"):
+            _notify(
+                "TokenJuicer 发现新版本",
+                f"最新版本 v{info['latest_version']}（当前 v{info['current_version']}），正在打开发布页",
+            )
+            typer.launch(info["release_url"])
+        elif info.get("error"):
+            _notify("TokenJuicer", "检查更新失败，请稍后重试")
+        else:
+            _notify("TokenJuicer", f"当前已是最新版本 (v{info['current_version']})")
 
     def _on_quit(icon, _item) -> None:
         controller.shutdown()
@@ -199,7 +255,8 @@ def run_tray(
         while not controller._stop_event.wait(max(30, refresh_interval)):
             try:
                 controller.refresh_status(run_probes=not dry_run)
-                controller.run_watch_tick()
+                actions = controller.run_watch_tick()
+                _notify_watch_actions(actions)
             except Exception:
                 pass
             _sync_icon_ui()

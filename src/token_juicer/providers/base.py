@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
 from token_juicer.drivers.base import BaseDriver
-from token_juicer.models import PoolId, PoolSpec
+from token_juicer.models import PoolId, PoolSpec, SessionSnapshot
 from token_juicer.probes.base import ProbeReading
 
 if TYPE_CHECKING:
@@ -45,6 +45,26 @@ class ProviderPlugin(ABC):
     ) -> dict:
         """Return {'sessions': list[ExternalSession], 'next_cursor': ..., 'has_more': bool}."""
         return {"sessions": [], "next_cursor": None, "has_more": False}
+
+    def inspect_session(
+        self, session_id: str, ssh_host: Optional[str] = None
+    ) -> SessionSnapshot:
+        """Inspect a session's real-time run state, last turn hash, and recent context."""
+        return SessionSnapshot(session_id=session_id, provider=self.provider_id)
+
+    def run_judge_prompt(
+        self,
+        prompt: str,
+        model: str,
+        json_schema: Optional[dict] = None,
+        timeout: int = 30,
+    ) -> Optional[str]:
+        """Run a lightweight, read-only, single-turn supervisor judgement prompt."""
+        return None
+
+    def list_available_models(self) -> list[dict[str, str]]:
+        """Return selectable models [{'id': ..., 'label': ...}] for judge configuration."""
+        return []
 
     def doctor_checks(self) -> list[tuple[str, Optional[str], str, bool]]:
         """Return diagnostic rows: (component, status_or_path, hint, required)."""

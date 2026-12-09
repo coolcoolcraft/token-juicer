@@ -36,6 +36,9 @@ class JuicerConfig(BaseModel):
     antigravity_gemini_light_model: str = "gemini-4-carbon-low"
     antigravity_3p_model: str = "claude-sonnet-5-5-medium"
     antigravity_3p_light_model: str = "claude-sonnet-5-5-low"
+    codex_judge_model: str | None = None
+    antigravity_judge_model: str | None = None
+    judge_confidence_threshold: float = 0.85
 
     @property
     def db_path(self) -> Path:
@@ -79,3 +82,34 @@ class JuicerConfig(BaseModel):
         cfg = cls(**data)
         cfg.ensure_dirs()
         return cfg
+
+    def save_judge_settings(self) -> Path:
+        """Persist judge settings into config.toml without dropping other keys."""
+        self.ensure_dirs()
+        cfg_file = self.home_dir / "config.toml"
+        raw: dict = {}
+        if cfg_file.exists():
+            with cfg_file.open("rb") as f:
+                raw = tomllib.load(f)
+
+        for key, val in (
+            ("codex_judge_model", self.codex_judge_model),
+            ("antigravity_judge_model", self.antigravity_judge_model),
+        ):
+            if val:
+                raw[key] = val
+            else:
+                raw.pop(key, None)
+        raw["judge_confidence_threshold"] = float(self.judge_confidence_threshold)
+
+        lines: list[str] = []
+        for k, v in raw.items():
+            if isinstance(v, bool):
+                lines.append(f"{k} = {'true' if v else 'false'}")
+            elif isinstance(v, (int, float)):
+                lines.append(f"{k} = {v}")
+            elif isinstance(v, str):
+                escaped = v.replace("\\", "\\\\").replace('"', '\\"')
+                lines.append(f'{k} = "{escaped}"')
+        cfg_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return cfg_file

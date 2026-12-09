@@ -52,3 +52,11 @@ class PlatformAdapter(ABC):
         interval_seconds: int = 120,
     ) -> tuple[str, Path, str]:
         """Return (config_text, suggested_path, install_hint) for background periodic scheduling."""
+
+    def is_startup_enabled(self) -> bool:
+        """Return True if desktop app/tray auto-start at login is enabled."""
+        return False
+
+    def set_startup_enabled(self, enabled: bool) -> bool:
+        """Enable or disable desktop app/tray auto-start at login. Return resulting state."""
+        return False

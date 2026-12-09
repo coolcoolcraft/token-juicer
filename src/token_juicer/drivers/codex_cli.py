@@ -69,6 +69,37 @@ def queue_item_pending(message_id: str, db_path: Optional[Path] = None) -> Optio
     return row is not None
 
 
+def has_pending_queue_for_thread(session_id: str, db_path: Optional[Path] = None) -> bool:
+    """True if Codex Desktop still has an unconsumed queued message for `session_id`."""
+    if not session_id:
+        return False
+    target = db_path or (codex_home() / "queue_1.sqlite")
+    if not target.is_file():
+        return False
+    try:
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2.0)
+        try:
+            cols = [
+                str(r[1])
+                for r in conn.execute("PRAGMA table_info(queued_items)").fetchall()
+            ]
+            thread_col = next(
+                (c for c in ("thread_id", "threadId", "session_id", "conversation_id") if c in cols),
+                None,
+            )
+            if not thread_col:
+                return False
+            row = conn.execute(
+                f"SELECT 1 FROM queued_items WHERE {thread_col} = ? LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
 def parse_codex_jsonl_thread_id(stdout: str) -> Optional[str]:
     """Extract the thread/session UUID from `codex exec --json` JSONL output."""
     for raw_line in stdout.splitlines():

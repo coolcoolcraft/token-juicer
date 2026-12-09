@@ -66,8 +66,29 @@ def parse_codex_thread_list_page(
                 originator=item.get("originator"),
             )
         )
+    sessions = _dedupe_sessions(sessions)
     next_cursor = result.get("nextCursor")
     return sessions, (str(next_cursor) if next_cursor else None)
+
+
+def _dedupe_sessions(items: list[ExternalSession]) -> list[ExternalSession]:
+    """Deduplicate sessions by (session_id, ssh_host), keeping the latest updated_at."""
+    by_key: dict[tuple[str, str], ExternalSession] = {}
+    for s in items:
+        key = (s.session_id, s.ssh_host or "")
+        prev = by_key.get(key)
+        if prev is None:
+            by_key[key] = s
+            continue
+        prev_ts = prev.updated_at.timestamp() if prev.updated_at else 0.0
+        curr_ts = s.updated_at.timestamp() if s.updated_at else 0.0
+        if curr_ts >= prev_ts:
+            if not s.cwd and prev.cwd:
+                s.cwd = prev.cwd
+            if not s.model and prev.model:
+                s.model = prev.model
+            by_key[key] = s
+    return list(by_key.values())
 
 
 def parse_codex_thread_list(
@@ -110,7 +131,7 @@ def _query_codex_app_server(
                 "id": 1,
                 "method": "initialize",
                 "params": {
-                    "clientInfo": {"name": "token-juicer", "version": "0.1.0"},
+                    "clientInfo": {"name": "token-juicer", "version": "0.2.0"},
                     "capabilities": {},
                 },
             }

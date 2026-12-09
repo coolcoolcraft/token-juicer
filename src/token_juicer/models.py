@@ -76,10 +76,53 @@ class WeeklyPaceMode(str, Enum):
 
 class WatchStatus(str, Enum):
     WAITING_RESET = "waiting_reset"
+    OBSERVING = "observing"
     RUNNING = "running"
+    NEEDS_ATTENTION = "needs_attention"
     COMPLETED = "completed"
     PAUSED = "paused"
     FAILED = "failed"
+
+
+class WatchMode(str, Enum):
+    SINGLE = "single"
+    AUTONOMOUS = "autonomous"
+
+
+class SessionRunState(str, Enum):
+    RUNNING = "running"
+    IDLE = "idle"
+    RATE_LIMITED = "rate_limited"
+    NEEDS_APPROVAL = "needs_approval"
+    UNKNOWN = "unknown"
+
+
+class GoalItem(BaseModel):
+    text: str
+    done: bool = False
+
+
+class WatchJudgement(BaseModel):
+    turn_hash: str = ""
+    decision: str = "WAIT_HUMAN"  # "CONTINUE" | "DONE" | "WAIT_HUMAN"
+    confidence: float = 0.0
+    reason: str = ""
+    remaining_items: list[str] = Field(default_factory=list)
+    completed_items: list[str] = Field(default_factory=list)
+    next_prompt: Optional[str] = None
+    model_used: Optional[str] = None
+    judged_at: Optional[datetime] = None
+
+
+class SessionSnapshot(BaseModel):
+    session_id: str
+    provider: str
+    run_state: SessionRunState = SessionRunState.UNKNOWN
+    last_turn_hash: str = ""
+    last_user_at: Optional[datetime] = None
+    recent_turns: str = ""
+    error_text: Optional[str] = None
+    raw_metadata: dict = Field(default_factory=dict)
 
 
 class ExternalSession(BaseModel):
@@ -104,8 +147,17 @@ class SessionWatch(BaseModel):
     cwd: Optional[str] = None
     model_override: Optional[str] = None
     resume_prompt: str = "额度已重置，请基于当前进度继续完成刚才未完成的任务。"
+    mode: WatchMode = WatchMode.SINGLE
+    goal_text: Optional[str] = None
+    goal_items: list[GoalItem] = Field(default_factory=list)
+    verify_cmd: Optional[str] = None
+    pending_next_prompt: Optional[str] = None
+    last_judged_turn_hash: Optional[str] = None
+    last_judgement: Optional[WatchJudgement] = None
+    consecutive_no_progress: int = 0
     status: WatchStatus = WatchStatus.WAITING_RESET
     min_remaining_pct: float = 15.0
+    min_weekly_remaining_pct: float = 1.0
     auto_repeat_on_limit: bool = True
     max_resumes: int = 5
     resume_count: int = 0

@@ -174,3 +174,52 @@ class WindowsPlatform(PlatformAdapter):
         target = Path.home() / ".token_juicer" / "tokenjuicer-task.xml"
         hint = f'schtasks /Create /TN "TokenJuicerAgent" /XML "{target}" /F'
         return xml, target, hint
+
+    def _startup_command(self) -> str:
+        import sys
+
+        if getattr(sys, "frozen", False):
+            return f'"{sys.executable}"'
+        return f'"{sys.executable}" -m token_juicer.cli tray'
+
+    def is_startup_enabled(self) -> bool:
+        try:
+            import winreg  # type: ignore[import-not-found]
+        except ImportError:
+            return False
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                0,
+                winreg.KEY_READ,
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "TokenJuicer")
+                return bool(val)
+        except OSError:
+            return False
+
+    def set_startup_enabled(self, enabled: bool) -> bool:
+        try:
+            import winreg  # type: ignore[import-not-found]
+        except ImportError:
+            return False
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                0,
+                winreg.KEY_SET_VALUE,
+            ) as key:
+                if enabled:
+                    winreg.SetValueEx(
+                        key, "TokenJuicer", 0, winreg.REG_SZ, self._startup_command()
+                    )
+                    return True
+                try:
+                    winreg.DeleteValue(key, "TokenJuicer")
+                except FileNotFoundError:
+                    pass
+                return False
+        except OSError:
+            return self.is_startup_enabled()

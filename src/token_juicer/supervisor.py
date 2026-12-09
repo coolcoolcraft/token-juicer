@@ -1,0 +1,411 @@
+"""Product-agnostic autonomous session supervisor (L0/L1/L2 decision funnel)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Callable, Optional
+
+from token_juicer.config import JuicerConfig
+from token_juicer.models import (
+    GoalItem,
+    PoolEvaluation,
+    SessionRunState,
+    SessionSnapshot,
+    SessionWatch,
+    WatchJudgement,
+    WatchMode,
+    WatchStatus,
+)
+
+JudgeCallable = Callable[[str, str, Optional[dict]], Optional[str]]
+
+GOAL_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "goal_summary": {"type": "string"},
+        "items": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+    "required": ["goal_summary", "items"],
+}
+
+JUDGE_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "decision": {"type": "string", "enum": ["CONTINUE", "DONE", "WAIT_HUMAN"]},
+        "confidence": {"type": "number"},
+        "reason": {"type": "string"},
+        "completed_items": {"type": "array", "items": {"type": "string"}},
+        "remaining_items": {"type": "array", "items": {"type": "string"}},
+        "next_prompt": {"type": "string"},
+    },
+    "required": ["decision", "confidence", "reason", "next_prompt"],
+}
+
+
+@dataclass
+class SupervisorAction:
+    kind: str  # "skip_running" | "human_takeover" | "wait_quota" | "send_resume" | "done" | "needs_attention"
+    reason: str = ""
+    prompt_to_send: Optional[str] = None
+    judgement: Optional[WatchJudgement] = None
+    goal_items: Optional[list[GoalItem]] = None
+    turn_hash_seen: Optional[str] = None
+    no_progress_increment: bool = False
+
+
+def _parse_json_object(raw: Optional[str]) -> Optional[dict]:
+    if not raw:
+        return None
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = [ln for ln in text.splitlines() if not ln.strip().startswith("```")]
+        text = "\n".join(lines).strip()
+    try:
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                obj = json.loads(text[start : end + 1])
+                return obj if isinstance(obj, dict) else None
+            except json.JSONDecodeError:
+                return None
+        return None
+
+
+def extract_goal(
+    session_title: str,
+    recent_turns: str,
+    judge_fn: Optional[JudgeCallable],
+    judge_model: Optional[str],
+) -> tuple[str, list[GoalItem]]:
+    """Extract a concise Goal Anchor checklist from recent conversation turns."""
+    fallback_text = session_title.strip() or "完成当前会话中未完成的全部任务"
+    if not recent_turns.strip() or not judge_fn or not judge_model:
+        return fallback_text, [GoalItem(text=fallback_text, done=False)]
+
+    prompt = (
+        "你是任务目标提炼助手。请根据以下对话上下文，提炼出用户当前尚未彻底收尾的核心任务清单（1~5条，简明扼要，不要编造未提及的需求）。\n"
+        "请只输出严格 JSON：{\"goal_summary\": \"一句话总结\", \"items\": [\"待办1\", \"待办2\"]}\n\n"
+        f"会话标题：{session_title}\n"
+        f"最近对话：\n{recent_turns[-3000:]}"
+    )
+    raw = judge_fn(prompt, judge_model, GOAL_SCHEMA)
+    parsed = _parse_json_object(raw)
+    if not parsed:
+        return fallback_text, [GoalItem(text=fallback_text, done=False)]
+
+    summary = str(parsed.get("goal_summary") or fallback_text).strip()
+    raw_items = parsed.get("items") or []
+    items = [
+        GoalItem(text=str(x).strip(), done=False)
+        for x in raw_items
+        if isinstance(x, str) and x.strip()
+    ][:6]
+    if not items:
+        items = [GoalItem(text=summary, done=False)]
+    return summary, items
+
+
+def _quota_gate_reason(
+    watch: SessionWatch, pool_eval: PoolEvaluation
+) -> Optional[tuple[str, str]]:
+    """Return ('waiting_weekly_reset' | 'waiting_quota', reason) if target pool quota is insufficient."""
+    weekly_below = pool_eval.weekly_remaining_pct is not None and (
+        pool_eval.weekly_remaining_pct <= 0.0
+        or pool_eval.weekly_remaining_pct < watch.min_weekly_remaining_pct
+    )
+    if pool_eval.clamped_by_weekly or weekly_below:
+        return (
+            "waiting_weekly_reset",
+            f"7d 周剩余额度 {pool_eval.weekly_remaining_pct or 0:.0f}% 低于阈值 {watch.min_weekly_remaining_pct:.0f}%",
+        )
+    if pool_eval.window_remaining_pct < watch.min_remaining_pct:
+        return (
+            "waiting_quota",
+            f"5h 剩余额度 {pool_eval.window_remaining_pct:.0f}% 低于阈值 {watch.min_remaining_pct:.0f}%",
+        )
+    return None
+
+
+def _run_verify_cmd(cwd: Optional[str], verify_cmd: str) -> tuple[bool, str]:
+    if not cwd:
+        return True, ""
+    cwd_path = Path(cwd)
+    if not cwd_path.is_dir():
+        return True, ""
+    try:
+        proc = subprocess.run(
+            verify_cmd,
+            shell=True,
+            cwd=str(cwd_path),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        out = (proc.stdout + "\n" + proc.stderr).strip()
+        return proc.returncode == 0, out[-1200:]
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)[:400]
+
+
+def _git_diff_stat(cwd: Optional[str]) -> str:
+    if not cwd:
+        return ""
+    cwd_path = Path(cwd)
+    if not cwd_path.is_dir():
+        return ""
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--stat"],
+            cwd=str(cwd_path),
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()[-600:]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
+def _sync_goal_items(
+    existing: list[GoalItem], completed_items: list[str]
+) -> list[GoalItem]:
+    if not existing or not completed_items:
+        return existing
+    done_lower = [c.strip().lower() for c in completed_items if c.strip()]
+    updated: list[GoalItem] = []
+    for item in existing:
+        is_done = item.done or any(
+            d in item.text.lower() or item.text.lower() in d for d in done_lower
+        )
+        updated.append(GoalItem(text=item.text, done=is_done))
+    return updated
+
+
+def evaluate_watch_step(
+    watch: SessionWatch,
+    pool_eval: PoolEvaluation,
+    snapshot: SessionSnapshot,
+    config: JuicerConfig,
+    judge_fn: Optional[JudgeCallable],
+    judge_model: Optional[str],
+    now: datetime,
+) -> SupervisorAction:
+    """Decide the next state-machine action for a single watch."""
+    # L0.1 Never interrupt an actively running session
+    if snapshot.run_state == SessionRunState.RUNNING:
+        return SupervisorAction(kind="skip_running", reason="会话仍在运行中")
+
+    # L0.2 Yield immediately if a human replied after our last autonomous resume
+    if (
+        watch.last_resumed_at is not None
+        and snapshot.last_user_at is not None
+        and snapshot.last_user_at > watch.last_resumed_at + timedelta(seconds=5)
+    ):
+        return SupervisorAction(
+            kind="human_takeover",
+            reason="检测到真人在最近一次续跑后接管了对话，已自动暂停托管",
+        )
+
+    # L0.3 Approval / interactive gate
+    if snapshot.run_state == SessionRunState.NEEDS_APPROVAL:
+        return SupervisorAction(
+            kind="needs_attention",
+            reason="会话正在等待人工授权或确认，已暂停自动推进",
+        )
+
+    # L0.4 Session itself ended with a rate-limit error -> wait for target pool quota
+    if snapshot.run_state == SessionRunState.RATE_LIMITED:
+        if watch.resume_count >= watch.max_resumes:
+            return SupervisorAction(
+                kind="needs_attention",
+                reason=f"已达到最大自动续跑次数上限 ({watch.max_resumes})",
+            )
+        return SupervisorAction(
+            kind="wait_quota",
+            reason=snapshot.error_text or "会话因限流中断，等待目标额度池恢复",
+        )
+
+    # L0.5 Hard resume count limit
+    if watch.resume_count >= watch.max_resumes:
+        return SupervisorAction(
+            kind="needs_attention",
+            reason=f"已达到最大自动续跑次数上限 ({watch.max_resumes})",
+        )
+
+    # L0.6 Target pool quota check (never cross-pool)
+    quota_block = _quota_gate_reason(watch, pool_eval)
+    if quota_block is not None:
+        return SupervisorAction(kind="wait_quota", reason=quota_block[1])
+
+    # Single-shot mode OR waiting_reset state: send pending/configured prompt directly
+    if watch.mode == WatchMode.SINGLE or watch.status == WatchStatus.WAITING_RESET:
+        prompt = (watch.pending_next_prompt or watch.resume_prompt).strip()
+        return SupervisorAction(
+            kind="send_resume",
+            reason="额度已满足条件，触发续跑",
+            prompt_to_send=prompt,
+            turn_hash_seen=snapshot.last_turn_hash or None,
+        )
+
+    # Autonomous OBSERVING loop: grace period right after delivering a resume prompt
+    if (
+        watch.last_resumed_at is not None
+        and (now - watch.last_resumed_at) < timedelta(seconds=45)
+    ):
+        return SupervisorAction(
+            kind="skip_running",
+            reason="刚刚投递续跑指令，等待会话接收并开始执行",
+        )
+
+    # Edge-trigger only when a NEW turn hash appears
+    if not snapshot.last_turn_hash or snapshot.last_turn_hash == watch.last_judged_turn_hash:
+        return SupervisorAction(
+            kind="skip_running",
+            reason="等待会话产生新的回复后再评审",
+        )
+
+    # L0.7 No-progress circuit breaker
+    if watch.consecutive_no_progress >= 2:
+        return SupervisorAction(
+            kind="needs_attention",
+            reason="连续两轮未检测到实质进展，已熔断等待人工确认",
+        )
+
+    # L1 Objective verification command if configured
+    if watch.verify_cmd and not watch.ssh_host:
+        passed, out = _run_verify_cmd(watch.cwd, watch.verify_cmd)
+        if not passed:
+            fix_prompt = (
+                f"验证命令 `{watch.verify_cmd}` 未通过，请排查并修复以下错误后继续完成剩余目标：\n\n"
+                f"```\n{out}\n```"
+            )
+            return SupervisorAction(
+                kind="send_resume",
+                reason=f"客观验证 `{watch.verify_cmd}` 未通过，自动推进修复",
+                prompt_to_send=fix_prompt,
+                turn_hash_seen=snapshot.last_turn_hash,
+                no_progress_increment=False,
+            )
+
+    # L2 Semantic Judge (Fail-Closed: unconfigured or low confidence -> NEEDS_ATTENTION)
+    if not judge_fn or not judge_model:
+        return SupervisorAction(
+            kind="needs_attention",
+            reason="会话已停止，但未配置 L2 裁判模型，请人工确认或配置轻量裁判模型",
+            turn_hash_seen=snapshot.last_turn_hash,
+        )
+
+    diff_stat = _git_diff_stat(watch.cwd) if not watch.ssh_host else ""
+    goal_lines = (
+        "\n".join(
+            f"- [{'x' if g.done else ' '}] {g.text}" for g in watch.goal_items
+        )
+        if watch.goal_items
+        else (watch.goal_text or watch.session_title)
+    )
+    judge_prompt = (
+        "你是严格的任务监工裁判。请对照【托管目标】，判断该 AI 会话最近一轮停下来后应该怎么处理。\n"
+        "决策规则（宁可保守，绝不画蛇添足）：\n"
+        "- DONE：目标已全部完成（若助手只是礼貌性问要不要做目标之外的顺便优化/文档，也算 DONE）。\n"
+        "- CONTINUE：目标中仍有明确未完成项，助手只是做完一部分就总结停下。\n"
+        "- WAIT_HUMAN：需要人工拍板、授权、补充外部信息，或连续无进展/你拿不准。\n"
+        "请只输出严格 JSON（不要 markdown 代码块或多余文字），必须包含以下全部字段：\n"
+        '{"decision": "CONTINUE|DONE|WAIT_HUMAN", "confidence": 0.92, "reason": "简短中文理由", '
+        '"completed_items": ["已完成目标原文"], "remaining_items": ["未完成目标原文"], '
+        '"next_prompt": "若为 CONTINUE 则给出发给助手的下一步具体指令，否则留空字符串"}\n'
+        "其中 confidence 为 0.0 到 1.0 之间的小数（例如非常确定给 0.9~0.98）。\n\n"
+        f"【托管目标】\n{goal_lines}\n\n"
+        f"【上一轮托管发送的指令】\n{watch.pending_next_prompt or watch.resume_prompt}\n\n"
+        f"【工作区 git diff 摘要】\n{diff_stat or '无/未检测'}\n\n"
+        f"【会话最近对话】\n{snapshot.recent_turns[-3000:]}"
+    )
+
+    raw = judge_fn(judge_prompt, judge_model, JUDGE_SCHEMA)
+    parsed = _parse_json_object(raw)
+    if not parsed:
+        return SupervisorAction(
+            kind="needs_attention",
+            reason="L2 裁判输出无法解析为 JSON，已保守暂停等待人工确认",
+            turn_hash_seen=snapshot.last_turn_hash,
+        )
+
+    decision = str(parsed.get("decision") or "WAIT_HUMAN").upper().strip()
+    try:
+        confidence = float(parsed.get("confidence") or 0.0)
+        if confidence > 1.0 and confidence <= 100.0:
+            confidence = confidence / 100.0
+        confidence = max(0.0, min(1.0, confidence))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    reason = str(parsed.get("reason") or "").strip() or "无"
+    completed_items = [
+        str(x) for x in (parsed.get("completed_items") or []) if isinstance(x, str)
+    ]
+    remaining_items = [
+        str(x) for x in (parsed.get("remaining_items") or []) if isinstance(x, str)
+    ]
+    next_prompt = str(parsed.get("next_prompt") or "").strip()
+
+    judgement = WatchJudgement(
+        turn_hash=snapshot.last_turn_hash,
+        decision=decision,
+        confidence=confidence,
+        reason=reason,
+        completed_items=completed_items,
+        remaining_items=remaining_items,
+        next_prompt=next_prompt or None,
+        model_used=judge_model,
+        judged_at=now,
+    )
+    updated_goals = _sync_goal_items(watch.goal_items, completed_items)
+
+    if decision == "DONE":
+        return SupervisorAction(
+            kind="done",
+            reason=reason,
+            judgement=judgement,
+            goal_items=updated_goals,
+            turn_hash_seen=snapshot.last_turn_hash,
+        )
+
+    if decision == "CONTINUE" and confidence >= config.judge_confidence_threshold:
+        final_prompt = next_prompt or (
+            f"请继续完成以下剩余目标（全部完成后再收尾）：\n"
+            + "\n".join(f"- {r}" for r in remaining_items)
+            if remaining_items
+            else watch.resume_prompt
+        )
+        return SupervisorAction(
+            kind="send_resume",
+            reason=reason,
+            prompt_to_send=final_prompt,
+            judgement=judgement,
+            goal_items=updated_goals,
+            turn_hash_seen=snapshot.last_turn_hash,
+            no_progress_increment=(not diff_stat and not completed_items),
+        )
+
+    return SupervisorAction(
+        kind="needs_attention",
+        reason=(
+            f"裁判建议人工介入 ({decision}, 置信度 {confidence:.2f}): {reason}"
+        ),
+        judgement=judgement,
+        goal_items=updated_goals,
+        turn_hash_seen=snapshot.last_turn_hash,
+    )
