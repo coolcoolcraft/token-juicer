@@ -2,12 +2,12 @@
 
 面向 **ChatGPT Plus × Google AI Pro** 双订阅的本地算力调度器、**锁屏可用原会话自动续跑编排器（本地 + SSH）**、Git Worktree 安全沙箱与 macOS 原生菜单栏应用。
 
-GitHub 仓库：https://github.com/coolcoolcraft/token-juicer · 项目路径：`~/project/token-juicer` · 详细交接与架构文档：[docs/HANDOFF.md](docs/HANDOFF.md)
+GitHub 仓库：https://github.com/coolcoolcraft/token-juicer · 详细架构文档：[docs/HANDOFF.md](docs/HANDOFF.md)
 
 ## 一、核心能力与技术亮点
 
 ### 1. 锁屏直连原会话续跑（本地 + 远程 SSH）
-专为 **MacBook 放在公司工位、夜间锁屏过夜** 场景设计：抛弃锁屏后会失效的 GUI / Accessibility 模拟点击，直接走双端官方原生协议，把续跑消息精确发回桌面端**原会话**并严格校验 `session_id`：
+专为 **无人值守、夜间锁屏过夜** 场景设计：抛弃锁屏后会失效的 GUI / Accessibility 模拟点击，直接走双端官方原生协议，把续跑消息精确发回桌面端**原会话**并严格校验 `session_id`：
 - **Codex 锁屏通道**：通过 `codex queue --thread <UUID> --message <prompt> --resume` 压入桌面端队列，并轮询 `~/.codex/queue_1.sqlite` 确认桌面端已消费；桌面端未运行时自动降级为 `codex exec resume`。
 - **Antigravity 锁屏通道（官方 Sidecar 桥）**：内置零依赖 Sidecar（`token-juicer`），在 Antigravity 托管环境内调用官方 `agentapi send-message --as-user <cid> <prompt>` 直达原会话。
 - **远程 SSH 会话统一管理**：自动从 `~/.codex/.codex-global-state.sqlite` 与 Antigravity `app_storage.json` 发现 SSH 主机，支持在统一列表中选择远端会话并跨机触发原会话续跑。
@@ -34,7 +34,7 @@ GitHub 仓库：https://github.com/coolcoolcraft/token-juicer · 项目路径：
 ### 开发者本地源码运行
 
 ```bash
-cd ~/project/token-juicer
+cd token-juicer
 uv sync --python 3.12
 
 # 1. 环境、Sidecar 与通道体检
