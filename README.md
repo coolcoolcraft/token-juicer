@@ -1,87 +1,89 @@
-# 🍹 TokenJuicer（Token 榨汁机）
+# TokenJuicer（Token 榨汁机）
 
-面向 **ChatGPT Plus × Google AI Pro** 双订阅的本地算力调度器、**锁屏可用原会话自动续跑编排器（本地 + SSH）**、Git Worktree 安全沙箱与 macOS 原生菜单栏应用。
+面向 **ChatGPT Plus × Google AI Pro** 双订阅的本地算力调度与无人值守续跑工具。
 
-GitHub 仓库：https://github.com/coolcoolcraft/token-juicer
+它会帮你盯着三个模型池的剩余额度，并在因配额耗尽而中断的会话恢复额度后，自动把提示词发回**原会话**继续跑——锁屏过夜也不用回来手动点。
 
-## 一、核心能力与技术亮点
+## 它能做什么
 
-### 1. 锁屏直连原会话续跑（本地 + 远程 SSH）
-专为 **无人值守、夜间锁屏过夜** 场景设计：抛弃锁屏后会失效的 GUI / Accessibility 模拟点击，直接走双端官方原生协议，把续跑消息精确发回桌面端**原会话**并严格校验 `session_id`：
-- **Codex 锁屏通道**：通过 `codex queue --thread <UUID> --message <prompt> --resume` 压入桌面端队列，并轮询 `~/.codex/queue_1.sqlite` 确认桌面端已消费；桌面端未运行时自动降级为 `codex exec resume`。
-- **Antigravity 锁屏通道（官方 Sidecar 桥）**：内置零依赖 Sidecar（`token-juicer`），在 Antigravity 托管环境内调用官方 `agentapi send-message --as-user <cid> <prompt>` 直达原会话。
-- **远程 SSH 会话统一管理**：自动从 `~/.codex/.codex-global-state.sqlite` 与 Antigravity `app_storage.json` 发现 SSH 主机，支持在统一列表中选择远端会话并跨机触发原会话续跑。
+### 三池水位，一屏看清
 
-### 2. “双订三池”与两级水位探针
-- **`codex_5h`（OpenAI 5h×7d 池 · ChatGPT Plus）**：优先自动探测 `ChatGPT.app` / `Codex.app` 内置 `codex` 二进制（直接复用 `~/.codex/auth.json`），兼容独立 `codex` CLI。
-- **`antigravity_gemini`（Google AI Pro · Gemini Models 5h×7d 池）**：默认 `gemini-4-carbon-medium`，周消耗偏快时自动降档 `gemini-4-carbon-low`。
-- **`antigravity_3p`（Google AI Pro · Claude & GPT 5h×7d 池）**：同订阅下独立计费的第三方模型组，默认 `claude-sonnet-5-5-medium`，周消耗偏快时自动降档 `claude-sonnet-5-5-low`。
-- **L1/L2 水位感知 + 周耗尽钳位**：L1 直接调用 `codex app-server`（JSON-RPC `account/rateLimits/read`）与 `agy usage --json`；7 天周上限归零时强制将 5h 可用度钳位为 `0%`。三池严格隔离，绝不跨池路由。
+自动同步三个互相独立的额度池，剩余多少、什么时候重置，一眼可见：
 
-## 二、快速安装（零 Python / uv 依赖）
+- **ChatGPT Plus** 的 5 小时 / 7 天额度
+- **Google AI Pro · Gemini** 的 5 小时 / 7 天额度
+- **Google AI Pro · Claude & GPT** 的 5 小时 / 7 天额度
 
-推送版本 tag（如 `v0.2.0`）后，GitHub Actions 会自动构建并发布双端独立包 `TokenJuicer-macos.zip` 与 `TokenJuicer-windows.zip` 到 [GitHub Releases](https://github.com/coolcoolcraft/token-juicer/releases)：
+三个池严格隔离，不会跨池混用配额。
 
-- **macOS（一行命令安装 `/Applications/TokenJuicer.app` + 全局 `juicer` CLI，无 Gatekeeper 弹窗）**：
-  ```bash
-  curl -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.sh | bash
-  ```
-- **Windows（下载 Release 预编译包 `TokenJuicer-windows.zip`，解压后直接运行 `TokenJuicer.exe`）**：
-  ```powershell
-  $d="$env:LOCALAPPDATA\Programs\TokenJuicer"; mkdir -Force $d | Out-Null; curl.exe -fL "https://github.com/coolcoolcraft/token-juicer/releases/latest/download/TokenJuicer-windows.zip" -o "$env:TEMP\tj.zip"; Expand-Archive -Force "$env:TEMP\tj.zip" "$env:TEMP\tj"; Move-Item -Force "$env:TEMP\tj\TokenJuicer\*" $d; Start-Process "$d\TokenJuicer.exe"
-  ```
+### 锁屏也能续跑原会话
 
-### 开发者本地源码运行
+选中一个因额度耗尽而中断的**本地或远程 SSH 会话**，设定"配额恢复即自动续跑"。到时间后，即使屏幕已锁、显示器已休眠，提示词也会精确投递回原来的会话继续执行，并严格校验会话身份，防止发错。
+
+全程不依赖窗口焦点、不模拟鼠标键盘——它直接走两个服务官方提供的桌面端通道，所以锁屏后依然可靠。
+
+### 过夜值守
+
+macOS 菜单栏和 Windows 托盘里都有「过夜值守」开关：屏幕照常锁屏熄灭，但阻止系统深度休眠，保证夜间的定时调度和 SSH 连接不断线。
+
+### 多任务沙箱
+
+批量投喂后台任务，每个任务在独立的隔离目录里执行并通过检查。第二天在 Web 控制台里一键合并成果或直接丢弃，互不干扰。
+
+## 快速安装
+
+### macOS
+
+一行命令，自动安装菜单栏 App 到 `/Applications/TokenJuicer.app`，并注册全局 `juicer` 命令：
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.sh | bash
+```
+
+### Windows
+
+下载 [TokenJuicer-windows.zip](https://github.com/coolcoolcraft/token-juicer/releases/latest/download/TokenJuicer-windows.zip)，解压后运行 `TokenJuicer.exe` 即可。系统托盘里能看到水位和值守开关。
+
+## 日常使用
+
+### 看状态
+
+安装后有三种入口，按习惯选：
+
+- **macOS 菜单栏** / **Windows 托盘**：实时显示三池剩余百分比、重置倒计时和续跑任务状态。
+- **Web 控制台**：浏览器打开 `http://127.0.0.1:8765`，能看到会话列表、续跑任务、后台任务和事件记录。
+- **命令行**：`juicer status` 看当前水位，`juicer sessions` 看本地与远程会话。
+
+### 设置自动续跑
+
+1. 在 Web 控制台的会话列表里找到中断的会话（本地或 SSH 远程都列出）。
+2. 选择它，填入配额恢复后要发送的提示词，添加为续跑任务。
+3. 到点后任务自动执行，状态在菜单栏 / 托盘和 Web 控制台里都能看到。
+
+也可以直接在命令行用 `juicer watch-add` 添加、`juicer watches` 查看、`juicer watch-pause` 暂停。
+
+### 常用命令
+
+```bash
+juicer doctor            # 检查环境、服务与通道是否就绪
+juicer probe             # 同步三池最新水位
+juicer status            # 查看当前状态
+juicer sessions          # 列出本地与 SSH 远程会话
+juicer web               # 启动 Web 控制台（127.0.0.1:8765）
+juicer watches           # 查看续跑任务
+juicer sidecar-install   # 安装远程会话所需的本地桥接组件
+```
+
+## 从源码运行（可选）
+
+需要 Python 3.12 和 [uv](https://docs.astral.sh/uv/)：
+
+```bash
+git clone https://github.com/coolcoolcraft/token-juicer.git
 cd token-juicer
 uv sync --python 3.12
-
-# 1. 环境、Sidecar 与通道体检
 uv run juicer doctor
-
-# 2. 安装 Antigravity 原生续跑桥 Sidecar（本地 / 远程 SSH）
-uv run juicer sidecar-install
-# uv run juicer sidecar-install --ssh <your-ssh-host>
-
-# 3. 同步真实 5h/7d 水位并查看本地/SSH 会话
-uv run juicer probe
-uv run juicer status
-uv run juicer sessions
-
-# 4. 启动本地控制台（仅绑定 127.0.0.1:8765）
 uv run juicer web
 ```
 
-## 三、桌面端入口（macOS & Windows）
-
-### macOS 原生菜单栏 App（`TokenJuicer.app`）
-使用原生 Objective-C / AppKit 编译（零 Xcode 工程依赖），实时展示三池 5h/7d 剩余百分比、重置倒计时与 Watch 续跑状态，并内置 **`过夜值守（防休眠·照常锁屏）`** 开关（`caffeinate -i -s`）：
-
-```bash
-# 编译并直接启动顶部状态栏 App
-./macos/build_app.sh --open
-
-# 编译并安装到 /Applications/TokenJuicer.app 后启动
-./macos/build_app.sh --install --open
-```
-
-### Windows 轻量系统托盘（`juicer tray`）
-零编译工具链依赖，内置 `127.0.0.1:8765` Web 控制台、实时三池水位菜单与 **`过夜值守`**（`SetThreadExecutionState`）：
-
-```powershell
-# 一键安装依赖、注册定时任务、配置无黑框开机自启并立即启动托盘
-.\windows\install.ps1 -RegisterTask -StartupTray -StartNow
-
-# 或手动启动托盘
-uv sync --python 3.12 --extra tray
-uv run juicer tray
-```
-
-## 四、测试验证
-
-测试套件在私有开发环境中维护，公开仓库不包含 `tests/`。本地开发者可运行：
-
-```bash
-uv run pytest -q
-```
+GitHub 仓库：https://github.com/coolcoolcraft/token-juicer
