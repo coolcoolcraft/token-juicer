@@ -12,3 +12,4 @@ build/
 .DS_Store
 .workbuddy/
 tests/
+docs/HANDOFF.md

@@ -2,7 +2,7 @@
 
 面向 **ChatGPT Plus × Google AI Pro** 双订阅的本地算力调度器、**锁屏可用原会话自动续跑编排器（本地 + SSH）**、Git Worktree 安全沙箱与 macOS 原生菜单栏应用。
 
-GitHub 仓库：https://github.com/coolcoolcraft/token-juicer · 详细架构文档：[docs/HANDOFF.md](docs/HANDOFF.md)
+GitHub 仓库：https://github.com/coolcoolcraft/token-juicer
 
 ## 一、核心能力与技术亮点
 
