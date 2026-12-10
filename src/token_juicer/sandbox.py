@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from token_juicer.rpc_utils import run_subprocess
+
 
 @dataclass
 class WorktreeContext:
@@ -30,7 +32,7 @@ class HarvestResult:
 
 
 def _run_git(cwd: Path, args: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    return run_subprocess(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
@@ -85,7 +87,7 @@ class WorktreeSandbox:
         worktree_path: Path, test_cmd: str, timeout: int = 300
     ) -> GateResult:
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 test_cmd,
                 shell=True,
                 cwd=str(worktree_path),

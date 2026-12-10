@@ -17,6 +17,7 @@ from token_juicer.discovery import describe_codex_binary, find_codex_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
 from token_juicer.platform import get_platform
+from token_juicer.rpc_utils import run_subprocess, sqlite_readonly_uri
 from token_juicer.scheduler import parse_rate_limit_reset
 from token_juicer.ssh_remote import SSHHostConfig, build_ssh_cmd, find_codex_ssh_host
 
@@ -57,7 +58,7 @@ def queue_item_pending(message_id: str, db_path: Optional[Path] = None) -> Optio
     if not target.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2.0)
+        conn = sqlite3.connect(sqlite_readonly_uri(target), uri=True, timeout=2.0)
         try:
             row = conn.execute(
                 "SELECT 1 FROM queued_items WHERE id = ? LIMIT 1", (message_id,)
@@ -77,7 +78,7 @@ def has_pending_queue_for_thread(session_id: str, db_path: Optional[Path] = None
     if not target.is_file():
         return False
     try:
-        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2.0)
+        conn = sqlite3.connect(sqlite_readonly_uri(target), uri=True, timeout=2.0)
         try:
             cols = [
                 str(r[1])
@@ -172,7 +173,7 @@ class CodexCLIDriver(BaseDriver):
         cmd.append(prompt)
 
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 cmd,
                 cwd=str(cwd) if cwd else None,
                 capture_output=True,
@@ -223,7 +224,7 @@ class CodexCLIDriver(BaseDriver):
         cmd.extend([session_id, prompt])
         run_cwd = str(cwd) if (cwd is not None and cwd.exists()) else None
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 cmd,
                 cwd=run_cwd,
                 capture_output=True,
@@ -252,7 +253,7 @@ class CodexCLIDriver(BaseDriver):
     ) -> Optional[DriverResult]:
         """Deliver via `codex queue`; return None when the queue path is unusable."""
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 [binary, "queue", "--thread", session_id, "--message", prompt, "--resume"],
                 capture_output=True,
                 text=True,
@@ -309,7 +310,7 @@ class CodexCLIDriver(BaseDriver):
             f"--message {shlex.quote(prompt)} --resume"
         )
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 build_ssh_cmd(host, queue_cmd),
                 capture_output=True,
                 text=True,
@@ -341,7 +342,7 @@ class CodexCLIDriver(BaseDriver):
             f"{model_flag}{shlex.quote(session_id)} {shlex.quote(prompt)}"
         )
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 build_ssh_cmd(host, exec_cmd),
                 capture_output=True,
                 text=True,

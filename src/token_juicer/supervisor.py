@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from token_juicer.config import JuicerConfig
+from token_juicer.rpc_utils import run_subprocess
 from token_juicer.models import (
     GoalItem,
     PoolEvaluation,
@@ -148,7 +149,7 @@ def _run_verify_cmd(cwd: Optional[str], verify_cmd: str) -> tuple[bool, str]:
     if not cwd_path.is_dir():
         return True, ""
     try:
-        proc = subprocess.run(
+        proc = run_subprocess(
             verify_cmd,
             shell=True,
             cwd=str(cwd_path),
@@ -170,7 +171,7 @@ def _git_diff_stat(cwd: Optional[str]) -> str:
     if not cwd_path.is_dir():
         return ""
     try:
-        proc = subprocess.run(
+        proc = run_subprocess(
             ["git", "diff", "--stat"],
             cwd=str(cwd_path),
             capture_output=True,

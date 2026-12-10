@@ -9,10 +9,16 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from token_juicer.platform import get_platform
-from token_juicer.platform.darwin import DarwinPlatform
 
-# Retained for backward compatibility with existing callers/tests.
-CODEX_DESKTOP_CANDIDATES: tuple[Path, ...] = DarwinPlatform().codex_binary_candidates()
+# Retained for backward compatibility with existing callers/tests (static only, no import-time probes).
+CODEX_DESKTOP_CANDIDATES: tuple[Path, ...] = (
+    Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+    Path.home() / "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+    Path("/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"),
+    Path("/Applications/Codex.app/Contents/Resources/codex"),
+    Path.home() / "Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+    Path.home() / "Applications/Codex.app/Contents/Resources/codex",
+)
 
 _WINDOWS_EXEC_SUFFIXES = (".exe", ".cmd", ".bat", ".com")
 
@@ -39,14 +45,41 @@ def _from_env(*env_vars: str) -> Optional[str]:
     return None
 
 
+def _from_config(key: str) -> Optional[str]:
+    """Read optional user-configured binary path (`codex_bin` / `agy_bin`) from config.toml."""
+    try:
+        import tomllib
+        from token_juicer.config import default_home_dir
+
+        cfg_file = default_home_dir() / "config.toml"
+        if not cfg_file.is_file():
+            return None
+        with cfg_file.open("rb") as fh:
+            raw = tomllib.load(fh)
+        val = str(raw.get(key) or "").strip()
+        if not val:
+            return None
+        p = Path(val).expanduser()
+        if _is_executable_file(p):
+            return str(p)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def find_codex_binary(
     extra_candidates: Optional[Sequence[Path]] = None,
     use_path: bool = True,
 ) -> Optional[str]:
-    """Locate `codex` binary: env override -> PATH -> OS-specific desktop bundles."""
+    """Locate `codex` binary: env override -> config.toml -> PATH -> OS-specific discovery."""
     env_bin = _from_env("TOKEN_JUICER_CODEX_BIN", "CODEX_BIN")
     if env_bin:
         return env_bin
+
+    if extra_candidates is None:
+        cfg_bin = _from_config("codex_bin")
+        if cfg_bin:
+            return cfg_bin
 
     if use_path:
         in_path = shutil.which("codex")
@@ -66,21 +99,75 @@ def find_codex_binary(
 
 def describe_codex_binary(binary_path: str) -> str:
     """Return a friendly Chinese source label for the discovered codex binary."""
-    if "ChatGPT.app" in binary_path or "\\ChatGPT\\" in binary_path:
+    norm = binary_path.replace("\\", "/")
+    if "WindowsApps/OpenAI.Codex" in norm or "OpenAI.Codex_" in norm:
+        return f"Codex 桌面端内置 (Appx) ({binary_path})"
+    if "ChatGPT.app" in norm or "/ChatGPT/" in norm:
         return f"ChatGPT 桌面端内置 ({binary_path})"
-    if "Codex.app" in binary_path or "\\Codex\\" in binary_path:
+    if "Codex.app" in norm or "/Codex/" in norm:
         return f"Codex 桌面端内置 ({binary_path})"
     return binary_path
+
+
+def codex_auth_status(codex_home: Optional[Path] = None) -> dict[str, object]:
+    """Check Codex CLI presence, PATH status, and `~/.codex/auth.json` login state."""
+    root = codex_home or (Path.home() / ".codex")
+    auth_file = root / "auth.json"
+    logged_in = False
+    if auth_file.is_file():
+        try:
+            import json
+
+            data = json.loads(auth_file.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict) and any(
+                data.get(k) for k in ("tokens", "OPENAI_API_KEY", "access_token", "auth_mode")
+            ):
+                logged_in = True
+        except (OSError, ValueError):
+            pass
+    in_path = shutil.which("codex")
+    binary = find_codex_binary()
+    return {
+        "binary": binary,
+        "in_path": bool(in_path),
+        "auth_file": str(auth_file),
+        "logged_in": logged_in,
+    }
+
+
+def find_antigravity_ide_binary() -> Optional[str]:
+    """Detect Antigravity IDE desktop launcher (distinct from `agy` CLI)."""
+    if sys.platform.startswith("win"):
+        home = Path.home()
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        for cand in (
+            local_app / "Programs" / "Antigravity IDE" / "bin" / "antigravity-ide.cmd",
+            local_app / "Programs" / "Antigravity IDE" / "Antigravity IDE.exe",
+            local_app / "Programs" / "Antigravity" / "Antigravity.exe",
+        ):
+            if cand.is_file():
+                return str(cand)
+        return None
+    if sys.platform == "darwin":
+        app = Path("/Applications/Antigravity.app")
+        if app.exists():
+            return str(app)
+    return None
 
 
 def find_agy_binary(
     extra_candidates: Optional[Sequence[Path]] = None,
     use_path: bool = True,
 ) -> Optional[str]:
-    """Locate `agy` CLI: env override -> PATH -> OS-specific standard paths."""
+    """Locate `agy` CLI: env override -> config.toml -> PATH -> OS-specific discovery."""
     env_bin = _from_env("TOKEN_JUICER_AGY_BIN", "AGY_BIN")
     if env_bin:
         return env_bin
+
+    if extra_candidates is None:
+        cfg_bin = _from_config("agy_bin")
+        if cfg_bin:
+            return cfg_bin
 
     if use_path:
         in_path = shutil.which("agy")

@@ -28,12 +28,32 @@ def exchange_dir() -> Path:
     return Path.home() / ".gemini" / "antigravity" / "sidecar_data" / "token-juicer" / "data"
 
 
+def _run_cmd(cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    kwargs: dict = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "check": False,
+    }
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    return subprocess.run(cmd, **kwargs)
+
+
 def find_agentapi() -> str:
     found = shutil.which("agentapi")
     if found:
         return found
-    fallback = Path.home() / ".gemini" / "antigravity" / "bin" / "agentapi"
-    return str(fallback)
+    bin_dir = Path.home() / ".gemini" / "antigravity" / "bin"
+    if sys.platform.startswith("win"):
+        for name in ("agentapi.exe", "agentapi.cmd", "agentapi.bat", "agentapi"):
+            cand = bin_dir / name
+            if cand.is_file():
+                return str(cand)
+        return str(bin_dir / "agentapi.exe")
+    return str(bin_dir / "agentapi")
 
 
 def handle_request(agentapi: str, req_file: Path, results_dir: Path) -> None:
@@ -49,13 +69,7 @@ def handle_request(agentapi: str, req_file: Path, results_dir: Path) -> None:
             if not cid:
                 result["error"] = "missing conversation_id"
             else:
-                proc = subprocess.run(
-                    [agentapi, "get-conversation-metadata", cid],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                    check=False,
-                )
+                proc = _run_cmd([agentapi, "get-conversation-metadata", cid], timeout=15)
                 result["returncode"] = proc.returncode
                 result["stdout"] = proc.stdout.strip()[:8000]
                 result["stderr"] = proc.stderr.strip()[:2000]
@@ -74,9 +88,7 @@ def handle_request(agentapi: str, req_file: Path, results_dir: Path) -> None:
             if model:
                 cmd.append(f"--model={model}")
             cmd.extend([cid, prompt])
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=SEND_TIMEOUT, check=False
-            )
+            proc = _run_cmd(cmd, timeout=SEND_TIMEOUT)
             result["returncode"] = proc.returncode
             result["stdout"] = proc.stdout.strip()[:2000]
             result["stderr"] = proc.stderr.strip()[:2000]

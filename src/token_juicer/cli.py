@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -19,8 +20,10 @@ from rich.table import Table
 
 from token_juicer.config import JuicerConfig
 from token_juicer.discovery import (
+    codex_auth_status,
     describe_codex_binary,
     find_agy_binary,
+    find_antigravity_ide_binary,
     find_codex_binary,
 )
 from token_juicer.engine import JuicerEngine
@@ -30,8 +33,84 @@ from token_juicer.report import generate_morning_report
 from token_juicer.sessions import list_external_sessions
 from token_juicer.web.server import create_app
 
-app = typer.Typer(help="🍹 TokenJuicer: ChatGPT Plus × Google AI Pro 本地榨汁调度器")
-console = Console()
+
+def configure_stdio_utf8() -> None:
+    """Force UTF-8 on stdout/stderr when possible (avoids GBK crashes on Chinese Windows)."""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+configure_stdio_utf8()
+
+app = typer.Typer(help="TokenJuicer: ChatGPT Plus x Google AI Pro 本地额度监控与断点续跑调度器")
+console = Console(emoji=not sys.platform.startswith("win"))
+
+
+def _create_loopback_sockets(port: int) -> list[socket.socket]:
+    """Bind strictly to loopback IPv4 (127.0.0.1) and IPv6 (::1) when available."""
+    sockets: list[socket.socket] = []
+
+    v4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    v4.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        v4.bind(("127.0.0.1", port))
+        v4.listen(128)
+        sockets.append(v4)
+    except OSError:
+        v4.close()
+        raise
+
+    if getattr(socket, "has_ipv6", False):
+        v6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            v6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "IPV6_V6ONLY"):
+                v6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            v6.bind(("::1", port))
+            v6.listen(128)
+            sockets.append(v6)
+        except OSError:
+            v6.close()
+
+    return sockets
+
+
+def serve_web_server(
+    cfg: JuicerConfig,
+    port: int = 8765,
+    dry_run: bool = False,
+    quiet: bool = False,
+) -> None:
+    """Run embedded FastAPI dashboard on loopback IPv4+IPv6, safe under Windows GBK / --windowed."""
+    fastapi_app = create_app(cfg, dry_run=dry_run)
+    sockets = _create_loopback_sockets(port)
+    headless = quiet or sys.stdout is None or sys.stderr is None
+    config_kwargs: dict = {
+        "app": fastapi_app,
+        "host": "127.0.0.1",
+        "port": port,
+        "access_log": not headless,
+        "log_level": "warning" if headless else "info",
+    }
+    if headless:
+        config_kwargs["log_config"] = None
+    server = uvicorn.Server(uvicorn.Config(**config_kwargs))
+    try:
+        server.run(sockets=sockets)
+    finally:
+        for sock in sockets:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
 
 def _fmt_seconds(sec: Optional[int]) -> str:
@@ -45,43 +124,74 @@ def _fmt_seconds(sec: Optional[int]) -> str:
 @app.command()
 def doctor() -> None:
     """检查本地运行环境与三大官方执行通道状态。"""
-    table = Table(title="🩺 TokenJuicer 环境与通道体检")
+    is_win = sys.platform.startswith("win")
+    is_mac = sys.platform == "darwin"
+    table = Table(title="TokenJuicer 环境与通道体检")
     table.add_column("组件", style="cyan")
     table.add_column("状态", style="bold")
     table.add_column("说明 / 安装指引")
 
-    codex_bin = find_codex_binary()
-    agy_bin = find_agy_binary()
+    git_bin = shutil.which("git")
+    table.add_row(
+        "git",
+        "[green]已就绪[/green]" if git_bin else "[yellow]未检测到[/yellow]",
+        git_bin or "Git Worktree 隔离必需（请安装 Git 并加入 PATH）",
+    )
 
-    checks = [
-        ("git", shutil.which("git"), "Git Worktree 隔离必需", True),
-        (
-            "codex (ChatGPT Plus)",
-            describe_codex_binary(codex_bin) if codex_bin else None,
-            "安装 ChatGPT 桌面端，或 `npm i -g @openai/codex && codex login`",
-            True,
-        ),
-        (
-            "agy CLI (Google AI Pro · 双池探针与执行)",
-            agy_bin,
-            "brew install --cask antigravity-cli",
-            True,
-        ),
-    ]
-    for name, path, hint, required in checks:
-        if path:
-            table.add_row(name, "[green]✅ 已就绪[/green]", path)
-        elif required:
-            table.add_row(name, "[yellow]⚠️ 未检测到[/yellow]", hint)
+    # Codex: distinguish not installed / installed not logged in / bundled (not in PATH) / ready
+    codex_info = codex_auth_status()
+    codex_bin = codex_info.get("binary")
+    codex_in_path = bool(codex_info.get("in_path"))
+    codex_logged_in = bool(codex_info.get("logged_in"))
+    if codex_bin:
+        desc = describe_codex_binary(str(codex_bin))
+        if not codex_logged_in:
+            table.add_row(
+                "codex (ChatGPT Plus)",
+                "[yellow]已安装未登录[/yellow]",
+                f"{desc}；未检测到有效 ~/.codex/auth.json，请打开 Codex 桌面端登录或执行 codex login",
+            )
+        elif not codex_in_path:
+            table.add_row(
+                "codex (ChatGPT Plus)",
+                "[green]已就绪（内置 CLI）[/green]",
+                f"{desc}（已登录；不在系统 PATH 中，但 TokenJuicer 可直接调用）",
+            )
         else:
-            table.add_row(name, "[dim]➖ 未安装（可选）[/dim]", hint)
+            table.add_row("codex (ChatGPT Plus)", "[green]已就绪[/green]", desc)
+    else:
+        codex_hint = (
+            "安装 Microsoft Store 版 Codex / ChatGPT 桌面端，或 `npm i -g @openai/codex && codex login`"
+            if is_win
+            else "安装 ChatGPT / Codex 桌面端，或 `npm i -g @openai/codex && codex login`"
+        )
+        table.add_row("codex (ChatGPT Plus)", "[yellow]未安装[/yellow]", codex_hint)
+
+    # Antigravity CLI & IDE (platform-aware)
+    agy_bin = find_agy_binary()
+    agy_ide = find_antigravity_ide_binary()
+    if agy_bin:
+        table.add_row("agy CLI (Google AI Pro · 双池探针与执行)", "[green]已就绪[/green]", agy_bin)
+    else:
+        if is_win:
+            agy_hint = "Windows 暂未检测到 agy CLI：Antigravity 双池真实水位探针不可用（将使用本地估算），可设置 AGY_BIN 指向 agy.exe"
+        elif is_mac:
+            agy_hint = "brew install --cask antigravity-cli"
+        else:
+            agy_hint = "安装 agy CLI 并加入 PATH（或设置环境变量 AGY_BIN）"
+        table.add_row("agy CLI (Google AI Pro · 双池探针与执行)", "[yellow]未检测到[/yellow]", agy_hint)
 
     agy_ls = bool(os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
-    table.add_row(
-        "Antigravity Local API",
-        "[green]✅ 已就绪（桌面端）[/green]" if agy_ls else "[yellow]⚠️ 未在当前 Shell 注入[/yellow]",
-        "在 Antigravity 桌面端终端内自动可用 (ConversationService)",
-    )
+    if agy_ls:
+        ag_status = "[green]已就绪（桌面端）[/green]"
+        ag_detail = "Antigravity Local API (ConversationService) 已注入当前环境"
+    elif agy_ide:
+        ag_status = "[green]已检测到 IDE[/green]"
+        ag_detail = f"{agy_ide}（会话列表可直接读取本地库；续跑请启用 Automations 续跑桥）"
+    else:
+        ag_status = "[yellow]未在当前 Shell 注入[/yellow]"
+        ag_detail = "在 Antigravity 桌面端终端内自动可用，或启用 Automations 中的「TokenJuicer 续跑桥」"
+    table.add_row("Antigravity 桌面端 / Local API", ag_status, ag_detail)
     console.print(table)
 
 
@@ -121,10 +231,11 @@ def status() -> None:
     for ev in evals:
         p = pools[ev.pool_id]
         wk = f"{ev.weekly_remaining_pct:.0f}% ({ev.weekly_pace.value})" if ev.weekly_remaining_pct is not None else "无周上限"
-        win_str = f"{ev.window_remaining_pct:.0f}%" + (" 🔒钳位" if ev.clamped_by_weekly else "")
+        win_str = f"{ev.window_remaining_pct:.0f}%" + (" [周钳位]" if ev.clamped_by_weekly else "")
+        probe_label = "[yellow]local (本地估算)[/yellow]" if ev.probe_source == "local" else ev.probe_source
         table.add_row(
             p.display_name,
-            ev.probe_source,
+            probe_label,
             ev.decision.value,
             win_str,
             _fmt_seconds(ev.seconds_to_window_reset),
@@ -264,7 +375,7 @@ def tray(
     keep_awake: bool = typer.Option(False, "--keep-awake", help="启动时即开启过夜防休眠"),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
-    """启动跨平台轻量系统托盘（Windows 主桌面入口）。"""
+    """启动轻量系统托盘（控制台调试入口；Windows 桌面日常请运行无控制台的 TokenJuicer.exe）。"""
     from token_juicer.tray import run_tray
 
     try:
@@ -273,7 +384,7 @@ def tray(
             refresh_interval=interval,
             keep_awake=keep_awake,
             dry_run=dry_run,
-            web_starter=lambda _cfg, p, dr: web(port=p, dry_run=dr),
+            web_starter=lambda cfg, p, dr: serve_web_server(cfg, port=p, dry_run=dr, quiet=True),
         )
     except RuntimeError as exc:
         console.print(f"[red]{exc}[/red]")
@@ -285,11 +396,10 @@ def web(
     port: int = typer.Option(8765, "--port"),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
-    """启动本地 Web 水箱仪表盘与早安收菜台（严格仅绑定 127.0.0.1）。"""
+    """启动本地 Web 水箱仪表盘与断点续跑台（严格仅监听本机回环 127.0.0.1 / ::1）。"""
     cfg = JuicerConfig.load()
-    fastapi_app = create_app(cfg, dry_run=dry_run)
-    console.print(f"🍹 启动本地仪表盘: http://127.0.0.1:{port} (dry_run={dry_run})")
-    uvicorn.run(fastapi_app, host="127.0.0.1", port=port)
+    console.print(f"TokenJuicer 本地控制台: http://127.0.0.1:{port} (dry_run={dry_run})")
+    serve_web_server(cfg, port=port, dry_run=dry_run, quiet=False)
 
 
 @app.command()

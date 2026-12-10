@@ -196,7 +196,7 @@
       <div class="controls">
         <button id="btn-probe" onclick="runProbe(this)">🔍 同步额度</button>
         <button id="btn-watch-tick" class="btn-green" onclick="runWatchTick(this)">⚡ 检查续跑</button>
-        <button class="btn-ghost" onclick="toggleJudgeSettings()">⚙️ 裁判模型</button>
+        <button class="btn-ghost" onclick="toggleJudgeSettings()">⚙️ 设置</button>
         <button onclick="refresh()">🔄 刷新</button>
       </div>
     </header>
@@ -227,7 +227,27 @@
       </div>
       <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="sub" style="margin:0">建议为 Antigravity 选用轻量级模型（如 gemini-4-hydrogen-low）；未配置时触发 Fail-Closed 需人工确认。</span>
-        <button type="button" class="btn-sm btn-green" onclick="saveJudgeSettings(this)">💾 保存配置</button>
+        <button type="button" class="btn-sm btn-green" onclick="saveJudgeSettings(this)">💾 保存裁判配置</button>
+      </div>
+
+      <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+        <h3 style="margin:0 0 8px 0;font-size:0.95rem">🔗 客户端 CLI 路径覆盖（自定义安装目录时填写，留空则自动探测）</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div>
+            <label style="margin-top:0">Codex CLI 路径</label>
+            <input id="cfg_codex_bin" placeholder="留空自动探测，例如 D:\\Tools\\codex.exe 或 /custom/bin/codex" />
+            <div class="sub" id="cfg_codex_detected" style="margin-top:4px;word-break:break-all">自动探测中...</div>
+          </div>
+          <div>
+            <label style="margin-top:0">Antigravity (agy) CLI 路径</label>
+            <input id="cfg_agy_bin" placeholder="留空自动探测，例如 D:\\Tools\\agy.exe 或 /custom/bin/agy" />
+            <div class="sub" id="cfg_agy_detected" style="margin-top:4px;word-break:break-all">自动探测中...</div>
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="sub" id="cfg_bin_hint" style="margin:0">保存到 ~/.token_juicer/config.toml，macOS 菜单栏与 Windows 托盘自动共用。</span>
+          <button type="button" class="btn-sm btn-green" onclick="saveBinarySettings(this)">💾 保存路径并重新探测</button>
+        </div>
       </div>
     </div>
 
@@ -507,7 +527,10 @@
       const agyPool = pools.find(p => p.pool_id === "antigravity_gemini");
 
       if (codexPool && !codexPool.driver_available) {
-        issues.push(`<span class="badge warn">Codex 未检测到</span> 请确认已安装并登录 ChatGPT / Codex 桌面端`);
+        issues.push(`<span class="badge warn">Codex 未检测到</span> 请确认已安装并登录 ChatGPT / Codex 桌面端 <button type="button" class="btn-sm" onclick="openBinarySettings('codex')">手动指定路径</button>`);
+      }
+      if (agyPool && !agyPool.driver_available) {
+        issues.push(`<span class="badge warn">Antigravity 未检测到</span> <button type="button" class="btn-sm" onclick="openBinarySettings('agy')">手动指定路径</button>`);
       }
       if (agyPool && agyPool.driver_available && !sidecarInfo.alive) {
         if (!sidecarInfo.installed) {
@@ -591,6 +614,7 @@
         const paceCn = PACE_LABEL[p.weekly_pace] || p.weekly_pace;
         const decCn = DECISION_LABEL[p.decision] || p.decision;
         const techTip = `探针: ${p.probe_source} · ${p.driver_status}`;
+        const isLocalEst = p.probe_source === "local";
         const wkHtml = p.weekly_remaining_pct != null ? `
           <div class="meta-row"><span>7 天周额度（${paceCn}）</span><span>${p.weekly_remaining_pct.toFixed(0)}% · ${fmtSec(p.seconds_to_weekly_reset)}</span></div>
           <div class="weekly-bar"><div class="weekly-fill" style="width:${p.weekly_remaining_pct}%"></div></div>
@@ -604,6 +628,7 @@
                 <div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap">
                   <span class="badge ${badgeClass(p.decision)}">${esc(decCn)}</span>
                   <span class="badge ${p.driver_available ? 'ok' : 'warn'}">${p.driver_available ? '通道已就绪' : '未连接客户端'}</span>
+                  ${isLocalEst ? '<span class="badge warn" title="未获取到原生额度探针读数，当前百分比为本地 SQLite 估算值">⚠️ 本地估算（非真实水位）</span>' : ''}
                   ${p.clamped_by_weekly ? '<span class="badge stop">🔒 周额度耗尽</span>' : ''}
                 </div>
               </div>
@@ -1007,7 +1032,64 @@
       const panel = document.getElementById("judge-settings-panel");
       const show = panel.style.display === "none";
       panel.style.display = show ? "block" : "none";
-      if (show) loadJudgeSettings();
+      if (show) {
+        loadJudgeSettings();
+        loadBinarySettings();
+      }
+    }
+
+    function openBinarySettings(target) {
+      const panel = document.getElementById("judge-settings-panel");
+      panel.style.display = "block";
+      loadJudgeSettings();
+      loadBinarySettings();
+      const el = document.getElementById(target === "agy" ? "cfg_agy_bin" : "cfg_codex_bin");
+      if (el) {
+        panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        setTimeout(() => el.focus(), 150);
+      }
+    }
+
+    function renderBinaryDetected(data) {
+      document.getElementById("cfg_codex_bin").value = data.codex_bin || "";
+      document.getElementById("cfg_agy_bin").value = data.agy_bin || "";
+      document.getElementById("cfg_codex_detected").textContent = data.detected_codex
+        ? `当前生效：${data.detected_codex}`
+        : "当前状态：未检测到（可粘贴 codex 可执行文件完整路径）";
+      document.getElementById("cfg_agy_detected").textContent = data.detected_agy
+        ? `当前生效：${data.detected_agy}`
+        : "当前状态：未检测到（可粘贴 agy 可执行文件完整路径）";
+    }
+
+    async function loadBinarySettings() {
+      try {
+        const data = await fetch("/api/settings/binaries").then(r => r.json());
+        renderBinaryDetected(data);
+      } catch (_) {}
+    }
+
+    async function saveBinarySettings(btn) {
+      await withBusy(btn, "保存并探测中...", async () => {
+        const body = {
+          codex_bin: document.getElementById("cfg_codex_bin").value.trim(),
+          agy_bin: document.getElementById("cfg_agy_bin").value.trim(),
+        };
+        const resp = await fetch("/api/settings/binaries", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          toast(err.detail || "保存路径失败，请检查文件是否存在");
+          return;
+        }
+        const data = await resp.json();
+        renderBinaryDetected(data);
+        await fetch("/api/probe", { method: "POST" }).catch(() => {});
+        toast("CLI 路径已保存并重新同步额度");
+        refresh();
+      });
     }
 
     function onCodexJudgeSelectChange() {

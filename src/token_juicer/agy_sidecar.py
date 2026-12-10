@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from token_juicer.rpc_utils import run_subprocess
 from token_juicer.ssh_remote import SSHHostConfig, build_ssh_cmd
 
 SIDECAR_ID = "token-juicer"
@@ -143,6 +144,21 @@ def _bundled_bridge_script() -> Path:
     return Path(__file__).resolve().parent / "sidecar" / "agy_bridge.py"
 
 
+def _resolve_sidecar_python() -> str:
+    """Find a real Python 3 interpreter (avoiding Windows Store 0-byte redirect stubs)."""
+    if sys.platform.startswith("win"):
+        for name in ("python", "python3", "py"):
+            found = shutil.which(name)
+            if found and "windowsapps" not in found.lower():
+                return found
+        if not getattr(sys, "frozen", False) and sys.executable:
+            return sys.executable
+        return "python"
+    if Path("/usr/bin/python3").exists():
+        return "/usr/bin/python3"
+    return shutil.which("python3") or "python3"
+
+
 def install_sidecar() -> Path:
     """Install sidecar.json + bridge script into ~/.gemini/config/sidecars/token-juicer."""
     target = sidecar_dir()
@@ -150,11 +166,11 @@ def install_sidecar() -> Path:
     src = _bundled_bridge_script()
     bridge = target / "bridge.py"
     shutil.copyfile(src, bridge)
-    python3 = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else (shutil.which("python3") or "python3")
+    python_cmd = _resolve_sidecar_python()
     config = {
         "display_name": "TokenJuicer 续跑桥",
         "description": "接收 TokenJuicer 的续跑请求，通过官方 agentapi 以用户身份直接发回 Antigravity 桌面端原会话（锁屏可用）。",
-        "command": python3,
+        "command": python_cmd,
         "args": [str(bridge)],
         "restart_policy": "always",
     }
@@ -182,7 +198,7 @@ def install_remote_sidecar(ssh_host: str) -> str:
         "(d / \"sidecar.json\").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + \"\\n\", encoding=\"utf-8\")' "
         "&& cat > ~/.gemini/config/sidecars/token-juicer/bridge.py"
     )
-    proc = subprocess.run(
+    proc = run_subprocess(
         build_ssh_cmd(host, remote_setup),
         input=bridge_bytes,
         capture_output=True,
@@ -204,7 +220,7 @@ def remote_sidecar_alive(ssh_host: str, timeout: int = 6) -> bool:
         "print('1' if os.path.isfile(p) and (time.time() - float(open(p).read().strip())) <= 25.0 else '0')"
     )
     try:
-        proc = subprocess.run(
+        proc = run_subprocess(
             build_ssh_cmd(host, f"python3 -c {shlex.quote(py_cmd)}"),
             capture_output=True,
             text=True,
@@ -252,7 +268,7 @@ def send_via_remote_sidecar(
         "print(json.dumps(out, ensure_ascii=False))"
     )
     try:
-        proc = subprocess.run(
+        proc = run_subprocess(
             build_ssh_cmd(host, f"python3 -c {shlex.quote(remote_py)}"),
             input=payload,
             capture_output=True,

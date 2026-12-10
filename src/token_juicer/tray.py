@@ -1,19 +1,70 @@
-"""Lightweight cross-platform system tray runner (primary desktop shell for Windows)."""
+"""Lightweight cross-platform system tray runner with macOS-aligned floating popover."""
 
 from __future__ import annotations
 
+import logging
+import socket
 import threading
-from typing import Callable, Optional
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 import typer
 
 from token_juicer.config import JuicerConfig
 from token_juicer.engine import JuicerEngine
+from token_juicer.models import PoolId, WatchStatus
 from token_juicer.platform import PlatformAdapter, get_platform
 
 
+def _configure_tray_logger(home_dir: Path) -> logging.Logger:
+    logger = logging.getLogger("token_juicer.tray")
+    if logger.handlers:
+        return logger
+    logger.setLevel(logging.INFO)
+    try:
+        home_dir.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(home_dir / "tray.log", encoding="utf-8")
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+        )
+        logger.addHandler(handler)
+    except OSError:
+        pass
+    return logger
+
+
+def _fmt_countdown(seconds: Optional[int], five_hour: bool) -> str:
+    if seconds is None:
+        return "未开窗"
+    if seconds <= 0:
+        return "即将重置"
+    if five_hour or seconds < 86400:
+        h, rem = divmod(int(seconds), 3600)
+        m = rem // 60
+        return f"{h}h {m:02d}m 后重置"
+    d, rem = divmod(int(seconds), 86400)
+    h = rem // 3600
+    return f"{d}d {h}h 后重置"
+
+
+_POOL_CARD_META: dict[PoolId, tuple[str, str]] = {
+    PoolId.CODEX_5H: ("Codex", "ChatGPT Plus"),
+    PoolId.ANTIGRAVITY_GEMINI: ("Antigravity Gemini", "Google AI Pro"),
+    PoolId.ANTIGRAVITY_3P: ("Antigravity Claude/GPT", "Google AI Pro"),
+}
+
+_WATCH_STATUS_SHORT: dict[str, str] = {
+    "waiting_reset": "待触发",
+    "observing": "托管中",
+    "needs_attention": "待确认",
+    "running": "执行中",
+}
+
+
 class TrayController:
-    """Manages quota refresh, keep-awake toggle, and local Web dashboard for the tray UI."""
+    """Manages quota refresh, keep-awake toggle, popover state, and local Web dashboard."""
 
     def __init__(
         self,
@@ -21,6 +72,7 @@ class TrayController:
         engine: Optional[JuicerEngine] = None,
         platform: Optional[PlatformAdapter] = None,
         port: int = 8765,
+        refresh_interval: int = 180,
         dry_run: bool = False,
         web_starter: Optional[Callable[[JuicerConfig, int, bool], None]] = None,
     ) -> None:
@@ -28,6 +80,7 @@ class TrayController:
         self.engine = engine or JuicerEngine(self.config, dry_run=dry_run)
         self.platform = platform or get_platform()
         self.port = port
+        self.refresh_interval = max(30, int(refresh_interval))
         self.dry_run = dry_run
         self._web_starter = web_starter
         self.keep_awake = False
@@ -35,31 +88,135 @@ class TrayController:
         self._web_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
+        self._logger = _configure_tray_logger(self.config.home_dir)
         self._pool_lines: list[str] = ["正在同步水位..."]
+        self._last_updated: Optional[str] = None
+        self._last_avg_pct: Optional[float] = None
+        self._last_snapshot: dict[str, Any] = {
+            "updated_at": None,
+            "pools": [],
+            "watches": [],
+            "refresh_interval": self.refresh_interval,
+            "auto_start": self.auto_start,
+            "keep_awake": self.keep_awake,
+            "action_message": "",
+        }
 
     @property
     def dashboard_url(self) -> str:
-        return f"http://localhost:{self.port}"
+        # Use explicit 127.0.0.1 so Chrome on Windows never stalls on IPv6 ::1
+        return f"http://127.0.0.1:{self.port}"
 
-    def refresh_status(self, run_probes: bool = True) -> list[str]:
+    def _build_snapshot_locked(self, action_message: Optional[str] = None) -> dict[str, Any]:
+        evals = self.engine.evaluate_all_pools()
+        pools = {p.pool_id: p for p in self.engine.db.list_pools()}
+        lines: list[str] = []
+        pool_cards: list[dict[str, Any]] = []
+        pcts: list[float] = []
+
+        for ev in evals:
+            p = pools.get(ev.pool_id)
+            title, subtitle = _POOL_CARD_META.get(
+                ev.pool_id,
+                (p.display_name.split(" (")[0] if p else ev.pool_id.value, ""),
+            )
+            eff_5h = 0.0 if ev.clamped_by_weekly else float(ev.window_remaining_pct)
+            pcts.append(eff_5h)
+
+            is_local = ev.probe_source == "local"
+            if ev.clamped_by_weekly:
+                st_label, st_level = "周钳位", "stop"
+            elif eff_5h <= 0.0:
+                st_label, st_level = "已用尽", "stop"
+            elif eff_5h <= 25.0:
+                st_label, st_level = "偏低", "warn"
+            else:
+                st_label, st_level = "充足", "ok"
+
+            wk_str = (
+                f" / 7d:{ev.weekly_remaining_pct:.0f}%"
+                if ev.weekly_remaining_pct is not None
+                else ""
+            )
+            est_tag = " [估算]" if is_local else ""
+            clamp = " [周钳位]" if ev.clamped_by_weekly else ""
+            lines.append(f"{title}: 5h {eff_5h:.0f}%{wk_str}{est_tag}{clamp}")
+
+            pool_cards.append(
+                {
+                    "pool_id": ev.pool_id.value,
+                    "title": title,
+                    "subtitle": subtitle,
+                    "source_label": ev.probe_source,
+                    "is_local_estimate": is_local,
+                    "status_label": st_label,
+                    "status_level": st_level,
+                    "five_pct": eff_5h,
+                    "five_reset": _fmt_countdown(ev.seconds_to_window_reset, five_hour=True),
+                    "week_pct": ev.weekly_remaining_pct,
+                    "week_reset": _fmt_countdown(ev.seconds_to_weekly_reset, five_hour=False),
+                    "clamped": ev.clamped_by_weekly,
+                }
+            )
+
+        active_watches: list[dict[str, Any]] = []
+        for w in self.engine.db.list_watches(limit=20):
+            if w.status.value not in _WATCH_STATUS_SHORT:
+                continue
+            st_cn = _WATCH_STATUS_SHORT[w.status.value]
+            short_title = (
+                w.session_title[:18] + "…"
+                if len(w.session_title) > 19
+                else w.session_title
+            )
+            active_watches.append(
+                {
+                    "watch_id": w.watch_id,
+                    "status": w.status.value,
+                    "display_line": f"[{st_cn}] {short_title}",
+                }
+            )
+
+        self._pool_lines = lines or ["暂无已配置的算力池"]
+        self._last_avg_pct = (sum(pcts) / len(pcts)) if pcts else None
+        self._last_updated = datetime.now().strftime("%H:%M:%S")
+        self._last_snapshot = {
+            "updated_at": self._last_updated,
+            "pools": pool_cards,
+            "watches": active_watches,
+            "refresh_interval": self.refresh_interval,
+            "auto_start": self.auto_start,
+            "keep_awake": self.keep_awake,
+            "action_message": action_message if action_message is not None else "",
+        }
+        return dict(self._last_snapshot)
+
+    def refresh_status(
+        self,
+        run_probes: bool = True,
+        action_message: Optional[str] = None,
+    ) -> list[str]:
         with self._lock:
             if run_probes and not self.dry_run:
-                self.engine.sync_probes()
-            evals = self.engine.evaluate_all_pools()
-            pools = {p.pool_id: p for p in self.engine.db.list_pools()}
-            lines: list[str] = []
-            for ev in evals:
-                p = pools.get(ev.pool_id)
-                label = p.display_name.split(" (")[0] if p else ev.pool_id.value
-                wk = (
-                    f" / 7d:{ev.weekly_remaining_pct:.0f}%"
-                    if ev.weekly_remaining_pct is not None
-                    else ""
-                )
-                clamp = " [周钳位]" if ev.clamped_by_weekly else ""
-                lines.append(f"{label}: 5h {ev.window_remaining_pct:.0f}%{wk}{clamp}")
-            self._pool_lines = lines or ["暂无已配置的算力池"]
+                try:
+                    self.engine.sync_probes()
+                except Exception as exc:
+                    self._logger.warning("sync_probes failed: %s", exc)
+            self._build_snapshot_locked(action_message=action_message)
             return list(self._pool_lines)
+
+    def get_popover_snapshot(self, action_message: Optional[str] = None) -> dict[str, Any]:
+        with self._lock:
+            snap = dict(self._last_snapshot)
+            snap["refresh_interval"] = self.refresh_interval
+            snap["auto_start"] = self.auto_start
+            snap["keep_awake"] = self.keep_awake
+            if action_message is not None:
+                snap["action_message"] = action_message
+            return snap
+
+    def avg_remaining_pct(self) -> Optional[float]:
+        return self._last_avg_pct
 
     def pool_lines(self) -> list[str]:
         return list(self._pool_lines)
@@ -68,6 +225,10 @@ class TrayController:
         status = " · ".join(self._pool_lines[:3])
         awake_tag = " [过夜值守中]" if self.keep_awake else ""
         return f"TokenJuicer{awake_tag}\n{status}"[:120]
+
+    def set_refresh_interval(self, seconds: int) -> int:
+        self.refresh_interval = max(30, int(seconds))
+        return self.refresh_interval
 
     def toggle_keep_awake(self, enabled: Optional[bool] = None) -> bool:
         target = (not self.keep_awake) if enabled is None else enabled
@@ -84,14 +245,69 @@ class TrayController:
         self.auto_start = self.platform.set_startup_enabled(target)
         return self.auto_start
 
-    def run_watch_tick(self) -> list[dict]:
+    def run_watch_tick(self, watch_id: Optional[str] = None) -> list[dict]:
         with self._lock:
-            return self.engine.check_watches()
+            actions = self.engine.check_watches(force_watch_id=watch_id)
+            self._build_snapshot_locked(
+                action_message=f"检查完成（{len(actions)} 项动态）"
+            )
+            return actions
+
+    def pause_watch(self, watch_id: str) -> dict[str, Any]:
+        with self._lock:
+            w = self.engine.db.get_watch(watch_id)
+            if w is not None:
+                w.status = WatchStatus.PAUSED
+                w.updated_at = datetime.now().astimezone()
+                self.engine.db.update_watch(w)
+                msg = f"已暂停托管：{w.session_title[:20]}"
+            else:
+                msg = "未找到对应托管项"
+            return self._build_snapshot_locked(action_message=msg)
 
     def check_updates(self, force: bool = True) -> dict:
         from token_juicer.updater import check_for_updates
 
         return check_for_updates(force=force)
+
+    def _is_port_open(self) -> bool:
+        try:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=0.25):
+                return True
+        except OSError:
+            return False
+
+    def _run_web_with_retry(self) -> None:
+        assert self._web_starter is not None
+        if self._is_port_open():
+            self._logger.info(
+                "Port %d is already serving; reusing existing local web server",
+                self.port,
+            )
+            return
+        for attempt in range(1, 4):
+            if self._stop_event.is_set():
+                return
+            try:
+                self._logger.info(
+                    "Starting embedded web server on port %d (attempt %d)",
+                    self.port,
+                    attempt,
+                )
+                self._web_starter(self.config, self.port, self.dry_run)
+                return
+            except Exception:
+                if self._is_port_open():
+                    self._logger.info(
+                        "Port %d became active externally; reusing existing web server",
+                        self.port,
+                    )
+                    return
+                self._logger.exception(
+                    "Embedded web server crashed on attempt %d", attempt
+                )
+                if self._stop_event.wait(min(5.0, 1.5 * attempt)):
+                    return
 
     def ensure_web_server(self) -> None:
         if self._web_thread is not None and self._web_thread.is_alive():
@@ -99,15 +315,29 @@ class TrayController:
         if self._web_starter is None:
             return
         self._web_thread = threading.Thread(
-            target=self._web_starter,
-            args=(self.config, self.port, self.dry_run),
+            target=self._run_web_with_retry,
             name="tj-web",
             daemon=True,
         )
         self._web_thread.start()
 
+    def wait_for_web_ready(self, timeout: float = 4.0) -> bool:
+        """Wait briefly until loopback TCP port is accepting connections."""
+        deadline = time.monotonic() + max(0.2, timeout)
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.25):
+                    return True
+            except OSError:
+                if self._stop_event.is_set():
+                    return False
+                time.sleep(0.12)
+        return False
+
     def open_dashboard(self) -> None:
         self.ensure_web_server()
+        if self._web_starter is not None:
+            self.wait_for_web_ready(timeout=4.0)
         typer.launch(self.dashboard_url)
 
     def shutdown(self) -> None:
@@ -117,18 +347,41 @@ class TrayController:
             self.keep_awake = False
 
 
-def _render_juice_icon():
+def _render_juice_icon(avg_pct: Optional[float] = None):
+    """Render a crisp 64x64 tray icon whose liquid fill reflects average remaining quota."""
     from PIL import Image, ImageDraw
 
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    fg = (255, 255, 255, 255)
-    accent = (255, 168, 38, 255)
+    fg = (241, 245, 249, 255)
+    frac = 0.65 if avg_pct is None else max(0.0, min(1.0, float(avg_pct) / 100.0))
+    if avg_pct is not None and avg_pct <= 20.0:
+        accent = (248, 113, 113, 255)
+    elif avg_pct is not None and avg_pct <= 50.0:
+        accent = (251, 191, 36, 255)
+    else:
+        accent = (52, 211, 153, 255)
+
+    # Straw
     draw.line([(34, 28), (46, 8), (54, 8)], fill=fg, width=4)
-    draw.polygon([(12, 18), (50, 18), (31, 40)], outline=fg, width=4)
-    draw.polygon([(20, 26), (42, 26), (31, 38)], fill=accent)
-    draw.line([(31, 40), (31, 56)], fill=fg, width=4)
-    draw.line([(20, 56), (42, 56)], fill=fg, width=4)
+    # Glass bowl outline
+    cx, apex_y, rim_y, half_rim = 31, 41, 16, 20
+    draw.polygon(
+        [(cx - half_rim, rim_y), (cx + half_rim, rim_y), (cx, apex_y)],
+        outline=fg,
+        width=4,
+    )
+    # Dynamic liquid level
+    fill_frac = 0.35 + 0.52 * frac
+    liq_y = int(round(apex_y - (apex_y - rim_y) * fill_frac))
+    half_liq = max(4, int(round(half_rim * fill_frac)) - 3)
+    draw.polygon(
+        [(cx - half_liq, liq_y), (cx + half_liq, liq_y), (cx, apex_y - 3)],
+        fill=accent,
+    )
+    # Stem & base
+    draw.line([(cx, apex_y), (cx, 56)], fill=fg, width=4)
+    draw.line([(cx - 11, 56), (cx + 11, 56)], fill=fg, width=4)
     return img
 
 
@@ -148,45 +401,18 @@ def run_tray(
 
     controller = TrayController(
         port=port,
+        refresh_interval=refresh_interval,
         dry_run=dry_run,
         web_starter=web_starter,
     )
     controller.ensure_web_server()
     if keep_awake:
         controller.toggle_keep_awake(True)
-    controller.refresh_status(run_probes=not dry_run)
+    # Load cached local state immediately so the tray icon appears without blocking
+    controller.refresh_status(run_probes=False)
 
     icon_holder: dict[str, pystray.Icon] = {}
-
-    def _build_menu() -> pystray.Menu:
-        status_items = [
-            pystray.MenuItem(line, None, enabled=False)
-            for line in controller.pool_lines()
-        ]
-        return pystray.Menu(
-            *status_items,
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                "打开会话续跑台 (Web)",
-                lambda _icon, _item: controller.open_dashboard(),
-                default=True,
-            ),
-            pystray.MenuItem("立即刷新水位", _on_refresh),
-            pystray.MenuItem("立即检查续跑", _on_watch_tick),
-            pystray.MenuItem(
-                "过夜值守（防休眠·照常锁屏）",
-                _on_toggle_awake,
-                checked=lambda _item: controller.keep_awake,
-            ),
-            pystray.MenuItem(
-                "开机自启",
-                _on_toggle_auto_start,
-                checked=lambda _item: controller.auto_start,
-            ),
-            pystray.MenuItem("检查更新", _on_check_updates),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("退出", _on_quit),
-        )
+    popover_holder: dict[str, Any] = {}
 
     def _notify(title: str, message: str) -> None:
         ic = icon_holder.get("icon")
@@ -209,65 +435,187 @@ def run_tray(
             elif kind == "watch_rate_limited":
                 _notify("TokenJuicer · 再次限流", f"托管会话 {wid} 触发限流，已等待下次重置")
 
+    def _build_menu(has_popover: bool) -> pystray.Menu:
+        status_items = [
+            pystray.MenuItem(line, None, enabled=False)
+            for line in controller.pool_lines()
+        ]
+        def _async(fn: Callable[[], Any]) -> Callable[[Any, Any], None]:
+            return lambda _icon, _item: threading.Thread(target=fn, daemon=True).start()
+
+        primary_item = (
+            pystray.MenuItem(
+                "显示额度面板",
+                lambda _icon, _item: popover_holder["popover"].schedule_toggle(),
+                default=True,
+            )
+            if has_popover
+            else pystray.MenuItem(
+                "打开会话续跑台 (Web)",
+                _async(controller.open_dashboard),
+                default=True,
+            )
+        )
+        items: list[Any] = [
+            *status_items,
+            pystray.Menu.SEPARATOR,
+            primary_item,
+        ]
+        if has_popover:
+            items.append(
+                pystray.MenuItem(
+                    "打开会话续跑台 (Web)",
+                    _async(controller.open_dashboard),
+                )
+            )
+        items.extend(
+            [
+                pystray.MenuItem("立即刷新水位", _async(_on_refresh)),
+                pystray.MenuItem("立即检查续跑", _async(_on_watch_tick)),
+                pystray.MenuItem(
+                    "过夜值守（防休眠·照常锁屏）",
+                    _async(_on_toggle_awake),
+                    checked=lambda _item: controller.keep_awake,
+                ),
+                pystray.MenuItem(
+                    "开机自启",
+                    _async(_on_toggle_auto_start),
+                    checked=lambda _item: controller.auto_start,
+                ),
+                pystray.MenuItem("检查更新", _async(lambda: _on_check_updates(None, None))),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("退出", _on_quit),
+            ]
+        )
+        return pystray.Menu(*items)
+
+    ui_lock = threading.Lock()
+
     def _sync_icon_ui() -> None:
-        ic = icon_holder.get("icon")
-        if ic is not None:
-            ic.title = controller.build_tooltip()
-            ic.menu = _build_menu()
-            ic.update_menu()
+        with ui_lock:
+            ic = icon_holder.get("icon")
+            has_pop = "popover" in popover_holder
+            if ic is not None:
+                try:
+                    ic.icon = _render_juice_icon(controller.avg_remaining_pct())
+                    ic.title = controller.build_tooltip()
+                    ic.menu = _build_menu(has_pop)
+                    ic.update_menu()
+                except Exception as exc:
+                    controller._logger.warning("Failed to sync tray icon: %s", exc)
+            pop = popover_holder.get("popover")
+            if pop is not None:
+                pop.schedule_apply(controller.get_popover_snapshot())
 
-    def _on_refresh(_icon, _item) -> None:
-        controller.refresh_status(run_probes=not dry_run)
+    def _on_refresh(_icon=None, _item=None) -> dict[str, Any]:
+        controller.refresh_status(run_probes=not dry_run, action_message="已刷新额度")
         _sync_icon_ui()
+        return controller.get_popover_snapshot()
 
-    def _on_watch_tick(_icon, _item) -> None:
+    def _on_watch_tick(_icon=None, _item=None) -> dict[str, Any]:
         actions = controller.run_watch_tick()
         _notify_watch_actions(actions)
-        controller.refresh_status(run_probes=False)
         _sync_icon_ui()
+        return controller.get_popover_snapshot()
 
-    def _on_toggle_awake(_icon, _item) -> None:
+    def _on_run_watch_now(watch_id: str) -> dict[str, Any]:
+        actions = controller.run_watch_tick(watch_id=watch_id)
+        _notify_watch_actions(actions)
+        _sync_icon_ui()
+        return controller.get_popover_snapshot()
+
+    def _on_pause_watch(watch_id: str) -> dict[str, Any]:
+        snap = controller.pause_watch(watch_id)
+        _sync_icon_ui()
+        return snap
+
+    def _on_toggle_awake(_icon=None, _item=None) -> None:
         controller.toggle_keep_awake()
         _sync_icon_ui()
 
-    def _on_toggle_auto_start(_icon, _item) -> None:
+    def _on_toggle_auto_start(_icon=None, _item=None) -> None:
         controller.toggle_auto_start()
         _sync_icon_ui()
 
-    def _on_check_updates(_icon, _item) -> None:
+    def _on_check_updates_msg() -> str:
         info = controller.check_updates(force=True)
         if info.get("has_update"):
-            _notify(
-                "TokenJuicer 发现新版本",
-                f"最新版本 v{info['latest_version']}（当前 v{info['current_version']}），正在打开发布页",
-            )
+            msg = f"发现新版本 v{info['latest_version']}（当前 v{info['current_version']}）"
+            _notify("TokenJuicer 发现新版本", msg)
             typer.launch(info["release_url"])
-        elif info.get("error"):
-            _notify("TokenJuicer", "检查更新失败，请稍后重试")
-        else:
-            _notify("TokenJuicer", f"当前已是最新版本 (v{info['current_version']})")
+            return msg
+        if info.get("error"):
+            return "检查更新失败，请稍后重试"
+        return f"当前已是最新版本 (v{info['current_version']})"
 
-    def _on_quit(icon, _item) -> None:
+    def _on_check_updates(_icon, _item) -> None:
+        msg = _on_check_updates_msg()
+        _notify("TokenJuicer", msg)
+
+    def _on_quit(icon=None, _item=None) -> None:
         controller.shutdown()
-        icon.stop()
+        ic = icon or icon_holder.get("icon")
+        if ic is not None:
+            try:
+                ic.stop()
+            except Exception:
+                pass
+        pop = popover_holder.get("popover")
+        if pop is not None:
+            pop.schedule_quit()
 
     def _bg_loop() -> None:
-        while not controller._stop_event.wait(max(30, refresh_interval)):
+        # Run initial live probe shortly after startup without blocking icon creation
+        if not dry_run and not controller._stop_event.wait(0.8):
+            try:
+                controller.refresh_status(run_probes=True)
+                _sync_icon_ui()
+            except Exception as exc:
+                controller._logger.warning("Initial live probe failed: %s", exc)
+        while not controller._stop_event.wait(max(30, controller.refresh_interval)):
             try:
                 controller.refresh_status(run_probes=not dry_run)
                 actions = controller.run_watch_tick()
                 _notify_watch_actions(actions)
-            except Exception:
-                pass
+            except Exception as exc:
+                controller._logger.warning("Background refresh failed: %s", exc)
             _sync_icon_ui()
 
     threading.Thread(target=_bg_loop, name="tj-tray-refresh", daemon=True).start()
 
+    # Try to initialize the macOS-aligned floating popover on the main thread
+    popover = None
+    try:
+        from token_juicer.tray_popover import TrayPopover
+
+        popover = TrayPopover(
+            on_refresh=lambda: _on_refresh(),
+            on_open_web=controller.open_dashboard,
+            on_run_tick=lambda: _on_watch_tick(),
+            on_run_watch_now=_on_run_watch_now,
+            on_pause_watch=_on_pause_watch,
+            on_toggle_awake=lambda val: (controller.toggle_keep_awake(val), _sync_icon_ui())[0],
+            on_toggle_auto_start=lambda val: (controller.toggle_auto_start(val), _sync_icon_ui())[0],
+            on_change_interval=lambda sec: controller.set_refresh_interval(sec),
+            on_check_updates=_on_check_updates_msg,
+            on_quit=lambda: _on_quit(),
+        )
+        popover.apply_snapshot(controller.get_popover_snapshot())
+        popover_holder["popover"] = popover
+    except Exception as exc:
+        controller._logger.warning("Floating popover unavailable, falling back to menu: %s", exc)
+
     tray_icon = pystray.Icon(
         "TokenJuicer",
-        _render_juice_icon(),
+        _render_juice_icon(controller.avg_remaining_pct()),
         controller.build_tooltip(),
-        menu=_build_menu(),
+        menu=_build_menu(popover is not None),
     )
     icon_holder["icon"] = tray_icon
-    tray_icon.run()
+
+    if popover is not None:
+        # Run pystray in background thread while Tk owns the main UI thread
+        threading.Thread(target=tray_icon.run, name="tj-pystray", daemon=True).start()
+        popover.mainloop()
+    else:
+        tray_icon.run()

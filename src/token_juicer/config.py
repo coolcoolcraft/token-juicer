@@ -39,6 +39,8 @@ class JuicerConfig(BaseModel):
     codex_judge_model: str | None = None
     antigravity_judge_model: str | None = None
     judge_confidence_threshold: float = 0.85
+    codex_bin: str | None = None
+    agy_bin: str | None = None
 
     @property
     def db_path(self) -> Path:
@@ -83,8 +85,11 @@ class JuicerConfig(BaseModel):
         cfg.ensure_dirs()
         return cfg
 
-    def save_judge_settings(self) -> Path:
-        """Persist judge settings into config.toml without dropping other keys."""
+    def _write_toml_updates(self, updates: dict[str, object]) -> Path:
+        """Merge flat key-value updates into config.toml without dropping other keys.
+
+        Values set to None or empty string remove the corresponding key.
+        """
         self.ensure_dirs()
         cfg_file = self.home_dir / "config.toml"
         raw: dict = {}
@@ -92,15 +97,11 @@ class JuicerConfig(BaseModel):
             with cfg_file.open("rb") as f:
                 raw = tomllib.load(f)
 
-        for key, val in (
-            ("codex_judge_model", self.codex_judge_model),
-            ("antigravity_judge_model", self.antigravity_judge_model),
-        ):
-            if val:
-                raw[key] = val
-            else:
+        for key, val in updates.items():
+            if val is None or val == "":
                 raw.pop(key, None)
-        raw["judge_confidence_threshold"] = float(self.judge_confidence_threshold)
+            else:
+                raw[key] = val
 
         lines: list[str] = []
         for k, v in raw.items():
@@ -111,5 +112,24 @@ class JuicerConfig(BaseModel):
             elif isinstance(v, str):
                 escaped = v.replace("\\", "\\\\").replace('"', '\\"')
                 lines.append(f'{k} = "{escaped}"')
-        cfg_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cfg_file.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         return cfg_file
+
+    def save_judge_settings(self) -> Path:
+        """Persist judge settings into config.toml without dropping other keys."""
+        return self._write_toml_updates(
+            {
+                "codex_judge_model": self.codex_judge_model,
+                "antigravity_judge_model": self.antigravity_judge_model,
+                "judge_confidence_threshold": float(self.judge_confidence_threshold),
+            }
+        )
+
+    def save_binary_paths(self) -> Path:
+        """Persist custom codex_bin / agy_bin overrides into config.toml."""
+        return self._write_toml_updates(
+            {
+                "codex_bin": self.codex_bin,
+                "agy_bin": self.agy_bin,
+            }
+        )

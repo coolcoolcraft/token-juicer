@@ -6,7 +6,6 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-import select
 import subprocess
 import time
 import tomllib
@@ -24,6 +23,7 @@ from token_juicer.models import PoolId, PoolSpec, SessionRunState, SessionSnapsh
 from token_juicer.probes.base import ProbeReading, parse_reset_hint
 from token_juicer.probes.native_cli import probe_codex_rpc
 from token_juicer.providers.base import ProviderPlugin
+from token_juicer.rpc_utils import codex_app_server_rpc, run_subprocess
 from token_juicer.ssh_remote import build_ssh_cmd, find_codex_ssh_host
 
 if TYPE_CHECKING:
@@ -70,168 +70,25 @@ def parse_codex_model_list(payload: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _list_codex_models_rpc(cmd: list[str], timeout: int = 6) -> list[dict[str, str]]:
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-    except OSError:
-        return []
-
-    def _send(obj: dict[str, Any]) -> None:
-        assert proc.stdin is not None
-        proc.stdin.write(json.dumps(obj) + "\n")
-        proc.stdin.flush()
-
-    try:
-        _send(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "clientInfo": {"name": "token-juicer", "version": "0.2.1"},
-                    "capabilities": {},
-                },
-            }
-        )
-        deadline = time.monotonic() + timeout
-        sent_list = False
-        while time.monotonic() < deadline and proc.stdout is not None:
-            remaining = max(0.05, min(0.5, deadline - time.monotonic()))
-            readable, _, _ = select.select([proc.stdout], [], [], remaining)
-            if not readable:
-                if proc.poll() is not None:
-                    break
-                continue
-            line = proc.stdout.readline()
-            if not line:
-                break
-            text = line.strip()
-            if not text.startswith("{"):
-                continue
-            try:
-                msg = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            if msg.get("id") == 1 and not sent_list:
-                sent_list = True
-                _send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-                _send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "model/list",
-                        "params": {"limit": 50},
-                    }
-                )
-            elif msg.get("id") == 2:
-                return parse_codex_model_list(msg)
-        return []
-    except (OSError, BrokenPipeError):
-        return []
-    finally:
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2)
+    msg = codex_app_server_rpc(
+        cmd, method="model/list", params={"limit": 50}, timeout=timeout
+    )
+    return parse_codex_model_list(msg) if msg else []
 
 
 def _read_codex_thread(
     cmd: list[str], session_id: str, timeout: int = 8
 ) -> Optional[dict[str, Any]]:
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-    except OSError:
+    msg = codex_app_server_rpc(
+        cmd,
+        method="thread/read",
+        params={"threadId": session_id, "includeTurns": True},
+        timeout=timeout,
+    )
+    if not msg:
         return None
-
-    def _send(obj: dict[str, Any]) -> None:
-        assert proc.stdin is not None
-        proc.stdin.write(json.dumps(obj) + "\n")
-        proc.stdin.flush()
-
-    try:
-        _send(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "clientInfo": {"name": "token-juicer", "version": "0.2.1"},
-                    "capabilities": {},
-                },
-            }
-        )
-        deadline = time.monotonic() + timeout
-        sent_read = False
-        while time.monotonic() < deadline and proc.stdout is not None:
-            remaining = max(0.05, min(0.5, deadline - time.monotonic()))
-            readable, _, _ = select.select([proc.stdout], [], [], remaining)
-            if not readable:
-                if proc.poll() is not None:
-                    break
-                continue
-            line = proc.stdout.readline()
-            if not line:
-                break
-            text = line.strip()
-            if not text.startswith("{"):
-                continue
-            try:
-                msg = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            if msg.get("id") == 1 and not sent_read:
-                sent_read = True
-                _send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-                _send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "thread/read",
-                        "params": {"threadId": session_id, "includeTurns": True},
-                    }
-                )
-            elif msg.get("id") == 2:
-                res = msg.get("result")
-                return res if isinstance(res, dict) else None
-        return None
-    except (OSError, BrokenPipeError):
-        return None
-    finally:
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2)
+    res = msg.get("result")
+    return res if isinstance(res, dict) else None
 
 
 _ACTIVE_STATUS_VALUES = frozenset(
@@ -454,7 +311,7 @@ class CodexProvider(ProviderPlugin):
             prompt,
         ]
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 cmd, capture_output=True, text=True, timeout=timeout, check=False
             )
         except (OSError, subprocess.TimeoutExpired):

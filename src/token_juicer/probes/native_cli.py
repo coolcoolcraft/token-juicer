@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import json
-import select
 import subprocess
-import time
 from datetime import datetime
 from typing import Any, Optional
 
 from token_juicer.discovery import find_agy_binary, find_codex_binary
 from token_juicer.models import PoolId
 from token_juicer.probes.base import ProbeReading, parse_reset_hint
+from token_juicer.rpc_utils import codex_app_server_rpc, run_subprocess
 
 
 def parse_codex_rpc_response(payload: dict[str, Any], now: datetime) -> Optional[ProbeReading]:
@@ -66,84 +65,15 @@ def probe_codex_rpc(now: datetime, timeout: int = 8) -> Optional[ProbeReading]:
     binary = find_codex_binary()
     if not binary:
         return None
-    try:
-        proc = subprocess.Popen(
-            [binary, "app-server"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-    except OSError:
+    msg = codex_app_server_rpc(
+        [binary, "app-server"],
+        method="account/rateLimits/read",
+        params={},
+        timeout=timeout,
+    )
+    if not msg:
         return None
-
-    def _send(obj: dict[str, Any]) -> None:
-        assert proc.stdin is not None
-        proc.stdin.write(json.dumps(obj) + "\n")
-        proc.stdin.flush()
-
-    try:
-        _send(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "clientInfo": {"name": "token-juicer", "version": "0.2.1"},
-                    "capabilities": {},
-                },
-            }
-        )
-        deadline = time.monotonic() + timeout
-        sent_rl = False
-        while time.monotonic() < deadline and proc.stdout is not None:
-            remaining = max(0.05, min(0.5, deadline - time.monotonic()))
-            readable, _, _ = select.select([proc.stdout], [], [], remaining)
-            if not readable:
-                if proc.poll() is not None:
-                    break
-                continue
-            line = proc.stdout.readline()
-            if not line:
-                break
-            text = line.strip()
-            if not text.startswith("{"):
-                continue
-            try:
-                msg = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            if msg.get("id") == 1 and not sent_rl:
-                _send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-                _send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "account/rateLimits/read",
-                        "params": {},
-                    }
-                )
-                sent_rl = True
-            elif msg.get("id") == 2:
-                return parse_codex_rpc_response(msg, now)
-        return None
-    except (OSError, BrokenPipeError):
-        return None
-    finally:
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2)
+    return parse_codex_rpc_response(msg, now)
 
 
 def _parse_agy_command_groups(
@@ -317,7 +247,7 @@ def probe_agy_cli(now: datetime, timeout: int = 15) -> list[ProbeReading]:
     if not binary:
         return []
     try:
-        proc = subprocess.run(
+        proc = run_subprocess(
             [binary, "usage", "--json"],
             capture_output=True,
             text=True,

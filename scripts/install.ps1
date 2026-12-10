@@ -88,15 +88,25 @@ try {
         }
     }
 
-    # Launch tray app
+    # Launch tray app (GUI Subsystem=2 entry point) and verify liveness
     if (Test-Path $TrayExe) {
-        Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir
+        $proc = Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir -PassThru
+        Start-Sleep -Milliseconds 1500
+        $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+        if ($alive) {
+            Write-Host ""
+            Write-Host "TokenJuicer installed and running!" -ForegroundColor Green
+        } else {
+            Write-Host ""
+            Write-Host "WARNING: TokenJuicer.exe exited shortly after launch." -ForegroundColor Yellow
+            Write-Host "  Check log: $env:USERPROFILE\.token_juicer\tray.log" -ForegroundColor Yellow
+            Write-Host "  Or debug in terminal: juicer tray" -ForegroundColor Yellow
+        }
     }
 
-    Write-Host ""
-    Write-Host "TokenJuicer installed and launched!" -ForegroundColor Green
-    Write-Host "  Install dir : $InstallDir"
+    Write-Host "  Desktop app : $TrayExe (Start Menu: TokenJuicer)"
     Write-Host "  CLI command : juicer (reopen terminal if not recognized immediately)"
+    Write-Host "  Web console : http://127.0.0.1:8765"
     Write-Host "  Antigravity : Enable the TokenJuicer bridge once in the Automations panel if needed."
 } finally {
     if (Test-Path $TmpDir) {

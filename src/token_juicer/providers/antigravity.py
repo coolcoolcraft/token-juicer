@@ -19,6 +19,7 @@ from token_juicer.models import PoolId, PoolSpec, SessionRunState, SessionSnapsh
 from token_juicer.probes.base import ProbeReading
 from token_juicer.probes.native_cli import probe_agy_cli
 from token_juicer.providers.base import ProviderPlugin
+from token_juicer.rpc_utils import run_subprocess
 from token_juicer.sessions import extract_antigravity_transcript_context
 
 if TYPE_CHECKING:
@@ -218,7 +219,7 @@ class AntigravityProvider(ProviderPlugin):
             for sfx in ("-minimal", "-low", "-medium", "-high", "-max")
         )
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 _build_cmd(include_effort=not has_effort_suffix),
                 capture_output=True,
                 text=True,
@@ -230,7 +231,7 @@ class AntigravityProvider(ProviderPlugin):
                 and not has_effort_suffix
                 and "conflicts with --effort" in (proc.stderr + proc.stdout).lower()
             ):
-                proc = subprocess.run(
+                proc = run_subprocess(
                     _build_cmd(include_effort=False),
                     capture_output=True,
                     text=True,
@@ -258,7 +259,7 @@ class AntigravityProvider(ProviderPlugin):
         if not binary:
             return []
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 [binary, "models"],
                 capture_output=True,
                 text=True,
@@ -277,12 +278,20 @@ class AntigravityProvider(ProviderPlugin):
         return items
 
     def doctor_checks(self) -> list[tuple[str, Optional[str], str, bool]]:
+        import sys
+
         agy_bin = find_agy_binary()
+        if sys.platform.startswith("win"):
+            hint = "Windows 暂未检测到 agy CLI 时将无法获取双池真实水位（仅本地估算）；若已安装请加入 PATH 或设置 AGY_BIN"
+        elif sys.platform == "darwin":
+            hint = "brew install --cask antigravity-cli"
+        else:
+            hint = "安装 agy CLI 并加入 PATH（或设置环境变量 AGY_BIN）"
         return [
             (
                 "agy CLI (Google AI Pro · 双池探针与执行)",
                 agy_bin,
-                "安装 Antigravity CLI（macOS: `brew install --cask antigravity-cli`）",
+                hint,
                 True,
             )
         ]

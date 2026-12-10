@@ -21,6 +21,7 @@ from token_juicer.agy_sidecar import (
 from token_juicer.discovery import find_agy_binary
 from token_juicer.drivers.base import BaseDriver, DriverResult
 from token_juicer.models import PoolId
+from token_juicer.rpc_utils import run_subprocess
 from token_juicer.scheduler import parse_rate_limit_reset
 from token_juicer.sessions import extract_antigravity_transcript_context
 
@@ -67,7 +68,7 @@ class AntigravityAPIDriver(BaseDriver):
     ) -> DriverResult:
         cmd = [binary, "-p", prompt, "--model", tier, "--output-format", "text"]
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 cmd,
                 cwd=str(cwd) if cwd else None,
                 capture_output=True,
@@ -228,7 +229,7 @@ class AntigravityAPIDriver(BaseDriver):
     ) -> DriverResult:
         run_cwd = str(cwd) if (cwd is not None and cwd.exists()) else None
         try:
-            proc = subprocess.run(
+            proc = run_subprocess(
                 cmd,
                 cwd=run_cwd,
                 capture_output=True,

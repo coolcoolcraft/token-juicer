@@ -106,6 +106,11 @@ class UpdateJudgeSettingsRequest(BaseModel):
     judge_confidence_threshold: Optional[float] = None
 
 
+class UpdateBinarySettingsRequest(BaseModel):
+    codex_bin: Optional[str] = None
+    agy_bin: Optional[str] = None
+
+
 class InstallSidecarRequest(BaseModel):
     ssh_host: Optional[str] = None
 
@@ -156,7 +161,7 @@ def create_app(
             if worker is not None:
                 worker.join(timeout=2.0)
 
-    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.1", lifespan=_lifespan)
+    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.2", lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -392,6 +397,55 @@ def create_app(
             "antigravity_judge_model": engine.config.antigravity_judge_model,
             "judge_confidence_threshold": engine.config.judge_confidence_threshold,
         }
+
+    def _binary_settings_payload() -> dict:
+        from token_juicer.discovery import find_agy_binary, find_codex_binary
+
+        def _resolve(override: Optional[str], fallback_fn) -> Optional[str]:
+            if override:
+                p = Path(override).expanduser()
+                if p.is_file():
+                    return str(p)
+            return fallback_fn()
+
+        return {
+            "codex_bin": engine.config.codex_bin,
+            "agy_bin": engine.config.agy_bin,
+            "detected_codex": _resolve(engine.config.codex_bin, find_codex_binary),
+            "detected_agy": _resolve(engine.config.agy_bin, find_agy_binary),
+            "config_path": str(engine.config.home_dir / "config.toml"),
+        }
+
+    @app.get("/api/settings/binaries")
+    def get_binary_settings() -> dict:
+        return _binary_settings_payload()
+
+    @app.patch("/api/settings/binaries")
+    def update_binary_settings(req: UpdateBinarySettingsRequest) -> dict:
+        from token_juicer.discovery import _is_executable_file
+
+        for attr, raw in (("codex_bin", req.codex_bin), ("agy_bin", req.agy_bin)):
+            if raw is None:
+                continue
+            cleaned = raw.strip().strip('"').strip("'").strip()
+            if not cleaned:
+                setattr(engine.config, attr, None)
+                continue
+            candidate = Path(cleaned).expanduser()
+            # Convenience: allow macOS users to paste /path/to/Codex.app or ChatGPT.app
+            if attr == "codex_bin" and candidate.is_dir() and candidate.name.endswith(".app"):
+                for rel in ("Contents/Resources/codex-cli/bin/codex", "Contents/Resources/codex"):
+                    inner = candidate / rel
+                    if _is_executable_file(inner):
+                        candidate = inner
+                        break
+            if not candidate.is_file():
+                raise HTTPException(status_code=400, detail=f"找不到指定的可执行文件: {cleaned}")
+            if not _is_executable_file(candidate):
+                raise HTTPException(status_code=400, detail=f"该文件缺少可执行权限或不是有效可执行文件: {cleaned}")
+            setattr(engine.config, attr, str(candidate))
+        engine.config.save_binary_paths()
+        return _binary_settings_payload()
 
     @app.get("/api/watches")
     def list_watches() -> dict:

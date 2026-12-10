@@ -99,6 +99,10 @@ def build_windows() -> Path:
         str(bundle_dir),
         "--hidden-import",
         "pystray._win32",
+        "--hidden-import",
+        "tkinter",
+        "--hidden-import",
+        "token_juicer.tray_popover",
         str(SRC / "token_juicer" / "tray_entry.py"),
     ]
     _run(tray_cmd)

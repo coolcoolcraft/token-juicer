@@ -7,7 +7,19 @@ NSDictionary<NSString *, NSString *> *TJEnrichedEnvironment(void) {
         [NSMutableDictionary dictionaryWithDictionary:NSProcessInfo.processInfo.environment];
     NSString *home = NSHomeDirectory();
     NSString *current = env[@"PATH"] ?: @"/usr/bin:/bin:/usr/sbin:/sbin";
-    NSString *prefix = [NSString stringWithFormat:@"/opt/homebrew/bin:/usr/local/bin:%@/.local/bin", home];
+    NSArray<NSString *> *extraDirs = @[
+        @"/opt/homebrew/bin",
+        @"/usr/local/bin",
+        [home stringByAppendingPathComponent:@".local/bin"],
+        [home stringByAppendingPathComponent:@".volta/bin"],
+        [home stringByAppendingPathComponent:@".bun/bin"],
+        [home stringByAppendingPathComponent:@"Library/pnpm"],
+        [home stringByAppendingPathComponent:@".local/share/pnpm"],
+        [home stringByAppendingPathComponent:@".local/share/mise/shims"],
+        [home stringByAppendingPathComponent:@".asdf/shims"],
+        [home stringByAppendingPathComponent:@".npm-global/bin"],
+    ];
+    NSString *prefix = [extraDirs componentsJoinedByString:@":"];
     env[@"PATH"] = [NSString stringWithFormat:@"%@:%@", prefix, current];
     return env;
 }
@@ -17,50 +29,230 @@ static NSString * _Nullable TJFirstExecutable(NSArray<NSString *> *candidates) {
     for (NSString *raw in candidates) {
         if (raw.length == 0) continue;
         NSString *expanded = [raw stringByExpandingTildeInPath];
-        if ([fm isExecutableFileAtPath:expanded]) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:expanded isDirectory:&isDir] && !isDir && [fm isExecutableFileAtPath:expanded]) {
             return expanded;
         }
     }
     return nil;
 }
 
+static NSString * _Nullable TJReadConfigTomlString(NSString *key) {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *homeDir = env[@"TOKEN_JUICER_HOME"];
+    NSString *cfgPath = (homeDir.length > 0)
+        ? [[homeDir stringByExpandingTildeInPath] stringByAppendingPathComponent:@"config.toml"]
+        : [NSHomeDirectory() stringByAppendingPathComponent:@".token_juicer/config.toml"];
+    NSString *content = [NSString stringWithContentsOfFile:cfgPath encoding:NSUTF8StringEncoding error:nil];
+    if (content.length == 0) return nil;
+
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    for (NSString *rawLine in [content componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:ws];
+        if (line.length == 0 || [line hasPrefix:@"#"] || [line hasPrefix:@"["]) continue;
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:ws];
+        if (![k isEqualToString:key]) continue;
+        NSString *val = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:ws];
+        if (val.length >= 2 && ([val hasPrefix:@"\""] || [val hasPrefix:@"'"])) {
+            unichar quote = [val characterAtIndex:0];
+            BOOL doubleQuoted = (quote == '"');
+            NSMutableString *parsed = [NSMutableString string];
+            BOOL closed = NO;
+            for (NSUInteger i = 1; i < val.length; i++) {
+                unichar ch = [val characterAtIndex:i];
+                if (doubleQuoted && ch == '\\' && i + 1 < val.length) {
+                    unichar next = [val characterAtIndex:++i];
+                    [parsed appendFormat:@"%C", next];
+                    continue;
+                }
+                if (ch == quote) {
+                    closed = YES;
+                    break;
+                }
+                [parsed appendFormat:@"%C", ch];
+            }
+            NSString *trimmed = [parsed stringByTrimmingCharactersInSet:ws];
+            if (closed && trimmed.length > 0) return trimmed;
+        }
+    }
+    return nil;
+}
+
+static NSArray<NSString *> *TJNodeManagerBins(NSString *binaryName) {
+    NSString *home = NSHomeDirectory();
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithArray:@[
+        [@"/opt/homebrew/bin" stringByAppendingPathComponent:binaryName],
+        [@"/usr/local/bin" stringByAppendingPathComponent:binaryName],
+        [[home stringByAppendingPathComponent:@".local/bin"] stringByAppendingPathComponent:binaryName],
+        [[home stringByAppendingPathComponent:@".volta/bin"] stringByAppendingPathComponent:binaryName],
+        [[home stringByAppendingPathComponent:@".bun/bin"] stringByAppendingPathComponent:binaryName],
+        [[home stringByAppendingPathComponent:@"Library/pnpm"] stringByAppendingPathComponent:binaryName],
+        [[home stringByAppendingPathComponent:@".local/share/pnpm"] stringByAppendingPathComponent:binaryName],
+        [[home stringByAppendingPathComponent:@".local/share/mise/shims"] stringByAppendingPathComponent:binaryName],
+        [[home stringByAppendingPathComponent:@".asdf/shims"] stringByAppendingPathComponent:binaryName],
+        [[home stringByAppendingPathComponent:@".npm-global/bin"] stringByAppendingPathComponent:binaryName],
+    ]];
+    NSString *nvmDir = [home stringByAppendingPathComponent:@".nvm/versions/node"];
+    NSArray<NSString *> *versions = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:nvmDir error:nil];
+    if (versions.count > 0) {
+        NSArray<NSString *> *sorted = [versions sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            return [b compare:a options:NSNumericSearch];
+        }];
+        for (NSString *v in sorted) {
+            [out addObject:[[[nvmDir stringByAppendingPathComponent:v] stringByAppendingPathComponent:@"bin"] stringByAppendingPathComponent:binaryName]];
+        }
+    }
+    return out;
+}
+
+static NSString * _Nullable TJRunQuickCommand(NSString *launchPath, NSArray<NSString *> *args, NSTimeInterval timeout) {
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:launchPath];
+    task.arguments = args;
+    NSPipe *outPipe = [NSPipe pipe];
+    task.standardOutput = outPipe;
+    task.standardError = [NSPipe pipe];
+
+    if (![task launchAndReturnError:nil]) return nil;
+
+    __block NSData *data = [NSData data];
+    dispatch_semaphore_t readSem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @try {
+            data = [outPipe.fileHandleForReading readDataToEndOfFile];
+        } @catch (NSException *ignored) {}
+        dispatch_semaphore_signal(readSem);
+    });
+
+    dispatch_semaphore_t waitSem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [task waitUntilExit];
+        dispatch_semaphore_signal(waitSem);
+    });
+
+    BOOL timedOut = (dispatch_semaphore_wait(waitSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC))) != 0);
+    if (timedOut && task.isRunning) {
+        [task terminate];
+    }
+    dispatch_semaphore_wait(readSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)));
+    @try {
+        [outPipe.fileHandleForReading closeFile];
+    } @catch (NSException *ignored) {}
+    if (timedOut || task.terminationStatus != 0 || data.length == 0) return nil;
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+static NSString * _Nullable TJLoginShellWhich(NSString *cmdName) {
+    static NSMutableDictionary<NSString *, id> *cache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ cache = [NSMutableDictionary dictionary]; });
+
+    @synchronized (cache) {
+        id cached = cache[cmdName];
+        if (cached) return (cached == [NSNull null]) ? nil : (NSString *)cached;
+    }
+
+    NSString *shell = NSProcessInfo.processInfo.environment[@"SHELL"];
+    if (shell.length == 0 || ![[NSFileManager defaultManager] isExecutableFileAtPath:shell]) {
+        shell = @"/bin/zsh";
+    }
+    NSString *out = TJRunQuickCommand(shell, @[@"-lc", [NSString stringWithFormat:@"command -v %@ 2>/dev/null", cmdName]], 2.5);
+    NSString *found = nil;
+    if (out.length > 0) {
+        NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+        for (NSString *raw in [out componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            NSString *line = [raw stringByTrimmingCharactersInSet:ws];
+            if ([line hasPrefix:@"/"] && [[NSFileManager defaultManager] isExecutableFileAtPath:line]) {
+                found = line;
+                break;
+            }
+        }
+    }
+    @synchronized (cache) {
+        cache[cmdName] = found ?: [NSNull null];
+    }
+    return found;
+}
+
+static NSArray<NSString *> *TJMdfindAppBundles(NSString *appName) {
+    static NSMutableDictionary<NSString *, NSArray<NSString *> *> *cache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ cache = [NSMutableDictionary dictionary]; });
+
+    @synchronized (cache) {
+        NSArray<NSString *> *cached = cache[appName];
+        if (cached) return cached;
+    }
+
+    NSString *query = [NSString stringWithFormat:@"kMDItemFSName == '%@' && kMDItemContentType == 'com.apple.application-bundle'", appName];
+    NSString *out = TJRunQuickCommand(@"/usr/bin/mdfind", @[query], 3.0);
+    NSMutableArray<NSString *> *results = [NSMutableArray array];
+    if (out.length > 0) {
+        NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+        for (NSString *raw in [out componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            NSString *line = [raw stringByTrimmingCharactersInSet:ws];
+            if (line.length > 0 && [line hasSuffix:@".app"]) {
+                [results addObject:line];
+            }
+        }
+    }
+    @synchronized (cache) {
+        cache[appName] = results;
+    }
+    return results;
+}
+
 NSString * _Nullable TJFindCodexBinary(void) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     NSString *home = NSHomeDirectory();
-    return TJFirstExecutable(@[
+    NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithArray:@[
         env[@"TOKEN_JUICER_CODEX_BIN"] ?: @"",
         env[@"CODEX_BIN"] ?: @"",
+        TJReadConfigTomlString(@"codex_bin") ?: @"",
         @"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
         [home stringByAppendingPathComponent:@"Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"],
         @"/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
         @"/Applications/Codex.app/Contents/Resources/codex",
         [home stringByAppendingPathComponent:@"Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"],
         [home stringByAppendingPathComponent:@"Applications/Codex.app/Contents/Resources/codex"],
-        @"/opt/homebrew/bin/codex",
-        @"/usr/local/bin/codex",
-        [home stringByAppendingPathComponent:@".local/bin/codex"],
-    ]);
+    ]];
+    [candidates addObjectsFromArray:TJNodeManagerBins(@"codex")];
+    NSString *fast = TJFirstExecutable(candidates);
+    if (fast) return fast;
+
+    NSString *shellHit = TJLoginShellWhich(@"codex");
+    if (shellHit) return shellHit;
+
+    NSMutableArray<NSString *> *spotCandidates = [NSMutableArray array];
+    for (NSString *appName in @[@"Codex.app", @"ChatGPT.app"]) {
+        for (NSString *bundle in TJMdfindAppBundles(appName)) {
+            [spotCandidates addObject:[bundle stringByAppendingPathComponent:@"Contents/Resources/codex-cli/bin/codex"]];
+            [spotCandidates addObject:[bundle stringByAppendingPathComponent:@"Contents/Resources/codex"]];
+        }
+    }
+    return TJFirstExecutable(spotCandidates);
 }
 
 NSString * _Nullable TJFindAgyBinary(void) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
-    NSString *home = NSHomeDirectory();
-    return TJFirstExecutable(@[
+    NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithArray:@[
         env[@"TOKEN_JUICER_AGY_BIN"] ?: @"",
         env[@"AGY_BIN"] ?: @"",
-        @"/opt/homebrew/bin/agy",
-        @"/usr/local/bin/agy",
-        [home stringByAppendingPathComponent:@".local/bin/agy"],
-    ]);
+        TJReadConfigTomlString(@"agy_bin") ?: @"",
+    ]];
+    [candidates addObjectsFromArray:TJNodeManagerBins(@"agy")];
+    NSString *fast = TJFirstExecutable(candidates);
+    if (fast) return fast;
+
+    return TJLoginShellWhich(@"agy");
 }
 
 NSString * _Nullable TJFindUvBinary(void) {
-    NSString *home = NSHomeDirectory();
-    return TJFirstExecutable(@[
-        @"/opt/homebrew/bin/uv",
-        [home stringByAppendingPathComponent:@".local/bin/uv"],
-        @"/usr/local/bin/uv",
-    ]);
+    NSString *fast = TJFirstExecutable(TJNodeManagerBins(@"uv"));
+    if (fast) return fast;
+    return TJLoginShellWhich(@"uv");
 }
 
 static NSDate * _Nullable TJParseDateHint(id _Nullable raw) {
