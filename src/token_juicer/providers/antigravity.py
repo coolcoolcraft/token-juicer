@@ -16,6 +16,7 @@ from token_juicer.drivers.antigravity_api import AntigravityAPIDriver
 from token_juicer.drivers.base import BaseDriver
 from token_juicer.drivers.mock_driver import MockDriver
 from token_juicer.models import PoolId, PoolSpec, SessionRunState, SessionSnapshot
+from token_juicer.probes.antigravity_local import probe_antigravity_local
 from token_juicer.probes.base import ProbeReading
 from token_juicer.probes.native_cli import probe_agy_cli
 from token_juicer.providers.base import ProviderPlugin
@@ -119,7 +120,21 @@ class AntigravityProvider(ProviderPlugin):
         }
 
     def probe(self, now: datetime) -> list[ProbeReading]:
-        return probe_agy_cli(now)
+        local_readings = probe_antigravity_local(now)
+        if local_readings and all(r.secondary_used_pct is not None for r in local_readings):
+            return local_readings
+        cli_readings = probe_agy_cli(now)
+        if not local_readings:
+            return cli_readings
+        if not cli_readings:
+            return local_readings
+        # Merge: prefer CLI reading per pool when it provides 7d weekly data missing from local GetUserStatus
+        merged: dict[PoolId, ProbeReading] = {r.pool_id: r for r in local_readings}
+        for cr in cli_readings:
+            existing = merged.get(cr.pool_id)
+            if existing is None or (existing.secondary_used_pct is None and cr.secondary_used_pct is not None):
+                merged[cr.pool_id] = cr
+        return list(merged.values())
 
     def list_sessions(
         self, limit: int = 20, cursor: Optional[str] = None
@@ -282,16 +297,16 @@ class AntigravityProvider(ProviderPlugin):
 
         agy_bin = find_agy_binary()
         if sys.platform.startswith("win"):
-            hint = "Windows 暂未检测到 agy CLI 时将无法获取双池真实水位（仅本地估算）；若已安装请加入 PATH 或设置 AGY_BIN"
+            hint = "可选：开着 Antigravity 桌面端/IDE 即可免 CLI 读水位；安装 agy CLI 可支持离线探针"
         elif sys.platform == "darwin":
-            hint = "brew install --cask antigravity-cli"
+            hint = "可选（免 CLI 已支持本地探针）：brew install --cask antigravity-cli"
         else:
-            hint = "安装 agy CLI 并加入 PATH（或设置环境变量 AGY_BIN）"
+            hint = "可选：开着 Antigravity 客户端即可免 CLI 读水位，或安装 agy CLI"
         return [
             (
-                "agy CLI (Google AI Pro · 双池探针与执行)",
+                "agy CLI (可选 · 离线探针与裁判模型)",
                 agy_bin,
                 hint,
-                True,
+                False,
             )
         ]

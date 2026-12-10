@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import socket
+import sys
 import threading
 import time
 from datetime import datetime
@@ -269,6 +270,11 @@ class TrayController:
         from token_juicer.updater import check_for_updates
 
         return check_for_updates(force=force)
+
+    def apply_update(self, tag: Optional[str] = None) -> dict:
+        from token_juicer.updater import apply_update
+
+        return apply_update(tag=tag)
 
     def _is_port_open(self) -> bool:
         try:
@@ -537,13 +543,56 @@ def run_tray(
         controller.toggle_auto_start()
         _sync_icon_ui()
 
+    def _prompt_update_confirm(current_ver: str, latest_ver: str) -> Optional[bool]:
+        pop = popover_holder.get("popover")
+        if pop is not None:
+            return pop.prompt_update_choice(current_ver, latest_ver)
+        if sys.platform.startswith("win"):
+            try:
+                import ctypes
+
+                body = (
+                    f"发现新版本 v{latest_ver}（当前 v{current_ver}）。\n\n"
+                    "是否立即下载、SHA256 校验并自动替换更新？\n"
+                    "更新完成后将自动重启 TokenJuicer。\n\n"
+                    "（点「否」打开 GitHub 发布页，点「取消」暂不更新）"
+                )
+                # MB_YESNOCANCEL (0x3) | MB_ICONINFORMATION (0x40) | MB_TOPMOST (0x40000)
+                res = ctypes.windll.user32.MessageBoxW(
+                    0, body, "TokenJuicer 发现新版本", 0x00040043
+                )
+                if res == 6:  # IDYES
+                    return True
+                if res == 7:  # IDNO
+                    return False
+                return None
+            except Exception:
+                pass
+        return False
+
     def _on_check_updates_msg() -> str:
         info = controller.check_updates(force=True)
         if info.get("has_update"):
-            msg = f"发现新版本 v{info['latest_version']}（当前 v{info['current_version']}）"
-            _notify("TokenJuicer 发现新版本", msg)
-            typer.launch(info["release_url"])
-            return msg
+            cur_v = str(info.get("current_version") or "")
+            lat_v = str(info.get("latest_version") or "")
+            lat_tag = str(info.get("latest_tag") or f"v{lat_v}")
+            pop = popover_holder.get("popover")
+            choice = _prompt_update_confirm(cur_v, lat_v)
+            if choice is True:
+                if pop is not None:
+                    pop.schedule_banner(f"正在下载并校验 v{lat_v}，请稍候...")
+                res = controller.apply_update(tag=lat_tag)
+                if res.get("ok"):
+                    msg = str(res.get("message") or f"正在替换为 v{lat_v} 并重启...")
+                    _notify("TokenJuicer 正在更新", msg)
+                    threading.Timer(0.6, _on_quit).start()
+                    return msg
+                err = str(res.get("error") or "请前往发布页手动下载")
+                return f"更新失败：{err}"
+            if choice is False:
+                typer.launch(info["release_url"])
+                return f"已打开 v{lat_v} 发布页"
+            return f"已取消更新（最新版本 v{lat_v}）"
         if info.get("error"):
             return "检查更新失败，请稍后重试"
         return f"当前已是最新版本 (v{info['current_version']})"

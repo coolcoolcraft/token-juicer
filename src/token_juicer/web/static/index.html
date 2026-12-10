@@ -580,20 +580,50 @@
       });
     }
 
+    let latestVersionInfo = null;
+
     async function loadVersion() {
       try {
         const resp = await fetch("/api/version");
         if (!resp.ok) return;
         const v = await resp.json();
         if (!v || !v.current_version) return;
+        latestVersionInfo = v;
         const el = document.getElementById("version-badge");
         if (v.has_update) {
-          el.outerHTML = `<a id="version-badge" class="badge ok" href="${esc(v.release_url)}" target="_blank" rel="noopener">发现新版本 v${esc(v.latest_version)} ↗</a>`;
+          el.outerHTML =
+            `<span id="version-badge" style="display:inline-flex;align-items:center;gap:6px">` +
+            `<button type="button" class="btn-sm btn-green" onclick="triggerSelfUpdate(this)">⬆️ 发现新版本 v${esc(v.latest_version)} · 一键更新</button>` +
+            `<a class="badge" href="${esc(v.release_url)}" target="_blank" rel="noopener" title="打开发布页">发布页 ↗</a>` +
+            `</span>`;
         } else {
           el.textContent = `v${v.current_version}`;
           el.title = "当前已是最新版本";
         }
       } catch (_) {}
+    }
+
+    async function triggerSelfUpdate(btn) {
+      const v = latestVersionInfo;
+      if (!v || !v.has_update) return;
+      const ok = window.confirm(
+        `发现新版本 v${v.latest_version}（当前 v${v.current_version}）。\n\n` +
+        `是否立即下载、校验并自动替换更新？更新完成后 TokenJuicer 将自动重启。`
+      );
+      if (!ok) return;
+      await withBusy(btn, "下载校验中...", async () => {
+        const resp = await fetch("/api/update/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tag: v.latest_tag }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          toast(`自动更新失败：${data.detail || "请前往发布页手动下载"}`);
+          return;
+        }
+        toast(data.message || "下载校验完成，正在替换并重启 TokenJuicer...");
+      });
     }
 
     async function refresh() {

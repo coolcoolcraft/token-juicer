@@ -167,31 +167,50 @@ def doctor() -> None:
         )
         table.add_row("codex (ChatGPT Plus)", "[yellow]未安装[/yellow]", codex_hint)
 
-    # Antigravity CLI & IDE (platform-aware)
+    # Antigravity local language_server (zero-CLI) & optional agy CLI
+    from token_juicer.probes.antigravity_local import discover_antigravity_language_servers
+
+    local_ls = discover_antigravity_language_servers()
     agy_bin = find_agy_binary()
     agy_ide = find_antigravity_ide_binary()
+
+    if local_ls:
+        table.add_row(
+            "Antigravity 本地探针 (免 CLI)",
+            "[green]已就绪（运行中）[/green]",
+            f"检测到 {len(local_ls)} 个本地 language_server 进程，可直接读取双池水位（无需 agy CLI）",
+        )
+    elif agy_ide:
+        table.add_row(
+            "Antigravity 本地探针 (免 CLI)",
+            "[green]已检测到客户端[/green]",
+            f"{agy_ide}（打开客户端即可自动读取水位；续跑请启用 Automations 续跑桥）",
+        )
+    else:
+        table.add_row(
+            "Antigravity 本地探针 (免 CLI)",
+            "[yellow]未检测到运行进程[/yellow]",
+            "打开 Antigravity 桌面端或 Antigravity IDE 即可自动免 CLI 读取双池水位",
+        )
+
     if agy_bin:
-        table.add_row("agy CLI (Google AI Pro · 双池探针与执行)", "[green]已就绪[/green]", agy_bin)
+        table.add_row("agy CLI (可选 · 离线探针/裁判)", "[green]已就绪[/green]", agy_bin)
     else:
         if is_win:
-            agy_hint = "Windows 暂未检测到 agy CLI：Antigravity 双池真实水位探针不可用（将使用本地估算），可设置 AGY_BIN 指向 agy.exe"
+            agy_hint = "可选：开着 Antigravity 桌面端/IDE 即可免 CLI 读水位；安装 agy.exe 后关掉客户端也能离线探针"
         elif is_mac:
-            agy_hint = "brew install --cask antigravity-cli"
+            agy_hint = "可选（客户端打开时已免 CLI 读水位）：brew install --cask antigravity-cli"
         else:
-            agy_hint = "安装 agy CLI 并加入 PATH（或设置环境变量 AGY_BIN）"
-        table.add_row("agy CLI (Google AI Pro · 双池探针与执行)", "[yellow]未检测到[/yellow]", agy_hint)
+            agy_hint = "可选：开着 Antigravity 客户端即可免 CLI 读水位，或安装 agy CLI"
+        table.add_row("agy CLI (可选 · 离线探针/裁判)", "[dim]未安装（可选）[/dim]", agy_hint)
 
     agy_ls = bool(os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
     if agy_ls:
-        ag_status = "[green]已就绪（桌面端）[/green]"
-        ag_detail = "Antigravity Local API (ConversationService) 已注入当前环境"
-    elif agy_ide:
-        ag_status = "[green]已检测到 IDE[/green]"
-        ag_detail = f"{agy_ide}（会话列表可直接读取本地库；续跑请启用 Automations 续跑桥）"
-    else:
-        ag_status = "[yellow]未在当前 Shell 注入[/yellow]"
-        ag_detail = "在 Antigravity 桌面端终端内自动可用，或启用 Automations 中的「TokenJuicer 续跑桥」"
-    table.add_row("Antigravity 桌面端 / Local API", ag_status, ag_detail)
+        table.add_row(
+            "Antigravity Conversation API",
+            "[green]已就绪（桌面端终端）[/green]",
+            "Antigravity Local API (ConversationService) 已注入当前环境",
+        )
     console.print(table)
 
 
@@ -600,10 +619,68 @@ def check_update(
             f"[green]发现新版本 v{info['latest_version']}[/green]"
             f"（当前 v{info['current_version']}）：{info['release_url']}"
         )
+        console.print("执行 `juicer update` 可一键下载、校验并自动替换更新。")
     elif info.get("error"):
         console.print(f"[yellow]检查更新失败：{info['error']}[/yellow]")
     else:
         console.print(f"当前已是最新版本 (v{info['current_version']})")
+
+
+@app.command("update")
+def update_app(
+    yes: bool = typer.Option(False, "--yes", "-y", help="跳过交互确认（仅用于 GUI 已确认后的调用）"),
+    tag: Optional[str] = typer.Option(None, "--tag", help="指定目标发布 tag（默认自动检查最新版本）"),
+    as_json: bool = typer.Option(False, "--json", help="以 JSON 格式输出更新结果"),
+) -> None:
+    """下载、校验并自动替换更新到最新版本（默认先提示用户确认）。"""
+    import json
+
+    from token_juicer.updater import apply_update, check_for_updates
+
+    target_tag = (tag or "").strip()
+    if not target_tag:
+        info = check_for_updates(force=True)
+        if info.get("error"):
+            if as_json:
+                print(json.dumps({"ok": False, "error": info["error"]}, ensure_ascii=False))
+            else:
+                console.print(f"[yellow]检查更新失败：{info['error']}[/yellow]")
+            raise typer.Exit(code=1)
+        if not info.get("has_update"):
+            msg = f"当前已是最新版本 (v{info['current_version']})"
+            if as_json:
+                print(json.dumps({"ok": True, "already_latest": True, "message": msg}, ensure_ascii=False))
+            else:
+                console.print(msg)
+            return
+        target_tag = str(info["latest_tag"])
+        if not yes:
+            console.print(
+                f"发现新版本 [green]{target_tag}[/green]（当前 v{info['current_version']}）"
+            )
+            if not typer.confirm("确认下载、SHA256 校验并自动替换重启 TokenJuicer？", default=False):
+                console.print("已取消更新。")
+                return
+    elif not yes:
+        if not typer.confirm(f"确认下载 {target_tag} 并自动替换重启 TokenJuicer？", default=False):
+            console.print("已取消更新。")
+            return
+
+    if not as_json:
+        console.print(f"正在下载并校验 {target_tag}，请稍候...")
+    res = apply_update(tag=target_tag)
+    if as_json:
+        print(json.dumps(res, ensure_ascii=False))
+        if not res.get("ok"):
+            raise typer.Exit(code=1)
+        return
+    if res.get("ok"):
+        console.print(f"[green]✓ {res.get('message')}[/green]")
+    else:
+        console.print(f"[red]更新失败：{res.get('error')}[/red]")
+        if res.get("release_url"):
+            console.print(f"可手动前往发布页下载：{res['release_url']}")
+        raise typer.Exit(code=1)
 
 
 @app.command("service-config")

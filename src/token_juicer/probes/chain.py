@@ -7,8 +7,26 @@ from typing import Callable, Optional
 
 from token_juicer.db import JuicerDB
 from token_juicer.models import PoolId
+from token_juicer.probes.antigravity_local import probe_antigravity_local
 from token_juicer.probes.base import ProbeReading
 from token_juicer.probes.native_cli import probe_agy_cli, probe_codex_rpc
+
+
+def _probe_antigravity_dual(now: datetime) -> list[ProbeReading]:
+    local_r = probe_antigravity_local(now)
+    if local_r and all(r.secondary_used_pct is not None for r in local_r):
+        return local_r
+    cli_r = probe_agy_cli(now)
+    if not local_r:
+        return cli_r
+    if not cli_r:
+        return local_r
+    merged: dict[PoolId, ProbeReading] = {r.pool_id: r for r in local_r}
+    for cr in cli_r:
+        existing = merged.get(cr.pool_id)
+        if existing is None or (existing.secondary_used_pct is None and cr.secondary_used_pct is not None):
+            merged[cr.pool_id] = cr
+    return list(merged.values())
 
 
 class ProbeChain:
@@ -22,7 +40,7 @@ class ProbeChain:
     ) -> None:
         self._custom_fns = codex_rpc_fn is not None or agy_cli_fn is not None
         self._codex_rpc_fn = codex_rpc_fn or probe_codex_rpc
-        self._agy_cli_fn = agy_cli_fn or probe_agy_cli
+        self._agy_cli_fn = agy_cli_fn or _probe_antigravity_dual
         self._registry = registry
 
     def collect(self, now: datetime) -> list[ProbeReading]:

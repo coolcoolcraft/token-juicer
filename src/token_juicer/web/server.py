@@ -161,7 +161,7 @@ def create_app(
             if worker is not None:
                 worker.join(timeout=2.0)
 
-    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.2", lifespan=_lifespan)
+    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.3", lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -335,6 +335,20 @@ def create_app(
         from token_juicer.updater import check_for_updates
 
         return check_for_updates(force=force)
+
+    @app.post("/api/update/apply")
+    def apply_self_update(req: Optional[dict] = None) -> dict:
+        from token_juicer.updater import apply_update
+
+        tag = None
+        if isinstance(req, dict):
+            raw_tag = req.get("tag")
+            if isinstance(raw_tag, str) and raw_tag.strip():
+                tag = raw_tag.strip()
+        res = apply_update(tag=tag)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error") or "自动更新失败")
+        return res
 
     @app.get("/api/providers")
     def list_providers() -> dict:

@@ -381,6 +381,7 @@ class TrayPopover:
         self._font = "Microsoft YaHei UI" if sys.platform.startswith("win") else "Helvetica"
         self._visible = False
         self._closed = False
+        self._modal_open = False
         self._hide_after_id: Optional[str] = None
         self._last_hidden_at: float = 0.0
         self._current_interval = 180
@@ -692,6 +693,42 @@ class TrayPopover:
             except Exception:
                 pass
 
+    def prompt_update_choice(self, current_ver: str, latest_ver: str) -> Optional[bool]:
+        """Show a confirmation dialog on the Tk UI thread (True=update, False=open page, None=cancel)."""
+        if self._closed:
+            return None
+        done = threading.Event()
+        result: dict[str, Optional[bool]] = {"choice": None}
+
+        def _ask() -> None:
+            from tkinter import messagebox
+
+            self._modal_open = True
+            try:
+                msg = (
+                    f"发现新版本 v{latest_ver}（当前 v{current_ver}）。\n\n"
+                    "是否立即下载、SHA256 校验并自动替换更新？\n"
+                    "更新完成后将自动重启 TokenJuicer。\n\n"
+                    "（点「否」打开 GitHub 发布页，点「取消」暂不更新）"
+                )
+                result["choice"] = messagebox.askyesnocancel(
+                    "TokenJuicer 发现新版本",
+                    msg,
+                    parent=self.root,
+                )
+            except Exception:
+                result["choice"] = False
+            finally:
+                self._modal_open = False
+                done.set()
+
+        try:
+            self.root.after(0, _ask)
+            done.wait(timeout=300.0)
+        except Exception:
+            return False
+        return result["choice"]
+
     def apply_snapshot(self, snapshot: dict[str, Any]) -> None:
         tk = self._tk
         updated = snapshot.get("updated_at")
@@ -841,7 +878,7 @@ class TrayPopover:
         self._cancel_pending_hide()
 
     def _on_focus_out(self, _event: Any) -> None:
-        if not self._visible:
+        if not self._visible or self._modal_open:
             return
         self._cancel_pending_hide()
         self._hide_after_id = self.root.after(140, self._check_focus_and_hide)

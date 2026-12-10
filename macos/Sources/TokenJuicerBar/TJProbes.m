@@ -639,6 +639,250 @@ NSArray<TJPoolQuota *> *TJProbeAgyCLI(NSTimeInterval timeout) {
     return TJParseAgyUsageData(outData);
 }
 
+@interface TJLoopbackTrustDelegate : NSObject <NSURLSessionDelegate>
+@end
+
+@implementation TJLoopbackTrustDelegate
+- (void)URLSession:(NSURLSession *)session
+didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+  completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))completionHandler {
+    if ([challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust] &&
+        ([challenge.protectionSpace.host isEqualToString:@"127.0.0.1"] ||
+         [challenge.protectionSpace.host isEqualToString:@"localhost"]) &&
+        challenge.protectionSpace.serverTrust != NULL) {
+        completionHandler(NSURLSessionAuthChallengeUseCredential,
+                          [NSURLCredential credentialForTrust:challenge.protectionSpace.serverTrust]);
+        return;
+    }
+    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+}
+@end
+
+static NSDictionary * _Nullable TJPostAntigravityLocalRPC(
+    NSInteger port,
+    NSString *method,
+    NSDictionary *payload,
+    NSString * _Nullable csrfToken,
+    NSTimeInterval timeout
+) {
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!body) return nil;
+
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = timeout;
+    cfg.timeoutIntervalForResource = timeout;
+    cfg.connectionProxyDictionary = @{};
+    TJLoopbackTrustDelegate *delegate = [[TJLoopbackTrustDelegate alloc] init];
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:delegate delegateQueue:nil];
+
+    NSDictionary *result = nil;
+    for (NSString *scheme in @[@"https", @"http"]) {
+        NSString *urlStr = [NSString stringWithFormat:@"%@://127.0.0.1:%ld/exa.language_server_pb.LanguageServerService/%@",
+                            scheme, (long)port, method];
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
+        req.HTTPMethod = @"POST";
+        req.HTTPBody = body;
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [req setValue:@"1" forHTTPHeaderField:@"Connect-Protocol-Version"];
+        if (csrfToken.length > 0) {
+            [req setValue:csrfToken forHTTPHeaderField:@"X-Codeium-Csrf-Token"];
+        }
+
+        __block NSData *respData = nil;
+        __block NSInteger statusCode = 0;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [[session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            if (!error && [response isKindOfClass:[NSHTTPURLResponse class]]) {
+                statusCode = [(NSHTTPURLResponse *)response statusCode];
+                respData = data;
+            }
+            dispatch_semaphore_signal(sem);
+        }] resume];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeout + 0.5) * NSEC_PER_SEC)));
+
+        if (statusCode == 200 && respData.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:respData options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                result = (NSDictionary *)obj;
+                break;
+            }
+        }
+    }
+    [session invalidateAndCancel];
+    return result;
+}
+
+static NSArray<TJPoolQuota *> * _Nullable TJParseLocalQuotaSummary(NSDictionary *root) {
+    NSArray *groups = [root[@"groups"] isKindOfClass:[NSArray class]] ? root[@"groups"] : nil;
+    if (!groups && [root[@"quotaGroups"] isKindOfClass:[NSArray class]]) groups = root[@"quotaGroups"];
+    if (!groups && [root[@"quota_groups"] isKindOfClass:[NSArray class]]) groups = root[@"quota_groups"];
+    if (!groups || groups.count == 0) return nil;
+
+    NSMutableDictionary<NSString *, TJPoolQuota *> *byId = [NSMutableDictionary dictionary];
+    for (id item in groups) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *grp = (NSDictionary *)item;
+        NSString *name = [grp[@"displayName"] isKindOfClass:[NSString class]] ? grp[@"displayName"] :
+            ([grp[@"name"] isKindOfClass:[NSString class]] ? grp[@"name"] : @"");
+        NSArray *buckets = [grp[@"buckets"] isKindOfClass:[NSArray class]] ? grp[@"buckets"] : nil;
+        if (!buckets || buckets.count == 0) continue;
+
+        NSNumber *fiveRem = nil;
+        NSDate *fiveReset = nil;
+        NSNumber *weekRem = nil;
+        NSDate *weekReset = nil;
+        BOOL has3P = NO;
+        BOOL hasGemini = NO;
+
+        for (id bObj in buckets) {
+            if (![bObj isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *b = (NSDictionary *)bObj;
+            NSString *bid = [(b[@"bucketId"] ?: b[@"bucket_id"] ?: b[@"id"] ?: @"") description].lowercaseString;
+            if ([bid hasPrefix:@"3p"] || [bid containsString:@"claude"] || [bid containsString:@"gpt"]) has3P = YES;
+            if ([bid containsString:@"gemini"]) hasGemini = YES;
+            NSString *win = [(b[@"window"] ?: b[@"windowType"] ?: bid) description].lowercaseString;
+            NSNumber *frac = TJDoubleFrom(b[@"remainingFraction"] ?: b[@"remaining_fraction"]);
+            if (!frac) continue;
+            double pct = MAX(0.0, MIN(100.0, frac.doubleValue * 100.0));
+            NSDate *reset = TJParseDateHint(b[@"resetTime"] ?: b[@"reset_time"]);
+            if ([win containsString:@"5h"] || [win containsString:@"five"] || [win containsString:@"session"]) {
+                fiveRem = @(pct);
+                fiveReset = reset;
+            } else if ([win containsString:@"week"] || [win containsString:@"7d"]) {
+                weekRem = @(pct);
+                weekReset = reset;
+            }
+        }
+
+        NSString *lname = name.lowercaseString;
+        NSString *poolId = nil;
+        if ([lname containsString:@"gemini"] || (lname.length == 0 && hasGemini)) {
+            poolId = @"antigravity_gemini";
+        } else if ([lname containsString:@"claude"] || [lname containsString:@"gpt"] || has3P) {
+            poolId = @"antigravity_3p";
+        } else {
+            continue;
+        }
+
+        TJPoolQuota *q = [TJPoolQuota placeholderForPoolId:poolId];
+        q.source = @"antigravity_local";
+        q.fiveHourRemainingPct = fiveRem;
+        q.fiveHourResetAt = fiveReset;
+        q.weeklyRemainingPct = weekRem;
+        q.weeklyResetAt = weekReset;
+        q.planNote = name.length > 0 ? name : poolId;
+        byId[poolId] = q;
+    }
+
+    if (byId.count == 0) return nil;
+    TJPoolQuota *gem = byId[@"antigravity_gemini"] ?: [TJPoolQuota placeholderForPoolId:@"antigravity_gemini"];
+    TJPoolQuota *p3 = byId[@"antigravity_3p"] ?: [TJPoolQuota placeholderForPoolId:@"antigravity_3p"];
+    return @[gem, p3];
+}
+
+static NSArray<TJPoolQuota *> * _Nullable TJParseLocalUserStatus(NSDictionary *root) {
+    NSDictionary *us = [root[@"userStatus"] isKindOfClass:[NSDictionary class]] ? root[@"userStatus"] : root;
+    NSDictionary *cascade = [us[@"cascadeModelConfigData"] isKindOfClass:[NSDictionary class]] ? us[@"cascadeModelConfigData"] : nil;
+    NSArray *configs = [cascade[@"clientModelConfigs"] isKindOfClass:[NSArray class]] ? cascade[@"clientModelConfigs"] : nil;
+    if (!configs || configs.count == 0) return nil;
+
+    NSNumber *gemMin = nil;
+    NSDate *gemReset = nil;
+    NSNumber *p3Min = nil;
+    NSDate *p3Reset = nil;
+
+    for (id item in configs) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *cfg = (NSDictionary *)item;
+        NSString *label = [cfg[@"label"] isKindOfClass:[NSString class]] ? cfg[@"label"] : @"";
+        NSDictionary *quota = [cfg[@"quotaInfo"] isKindOfClass:[NSDictionary class]] ? cfg[@"quotaInfo"] : nil;
+        if (!quota) continue;
+        NSNumber *frac = TJDoubleFrom(quota[@"remainingFraction"] ?: quota[@"remaining_fraction"]);
+        if (!frac) continue;
+        double pct = MAX(0.0, MIN(100.0, frac.doubleValue * 100.0));
+        NSDate *reset = TJParseDateHint(quota[@"resetTime"] ?: quota[@"reset_time"]);
+        NSString *low = label.lowercaseString;
+        if ([low containsString:@"gemini"]) {
+            if (!gemMin || pct < gemMin.doubleValue) gemMin = @(pct);
+            if (reset && (!gemReset || [reset compare:gemReset] == NSOrderedAscending)) gemReset = reset;
+        } else if ([low containsString:@"claude"] || [low containsString:@"gpt"]) {
+            if (!p3Min || pct < p3Min.doubleValue) p3Min = @(pct);
+            if (reset && (!p3Reset || [reset compare:p3Reset] == NSOrderedAscending)) p3Reset = reset;
+        }
+    }
+
+    if (!gemMin && !p3Min) return nil;
+    TJPoolQuota *gem = [TJPoolQuota placeholderForPoolId:@"antigravity_gemini"];
+    if (gemMin) {
+        gem.source = @"antigravity_local";
+        gem.fiveHourRemainingPct = gemMin;
+        gem.fiveHourResetAt = gemReset;
+    }
+    TJPoolQuota *p3 = [TJPoolQuota placeholderForPoolId:@"antigravity_3p"];
+    if (p3Min) {
+        p3.source = @"antigravity_local";
+        p3.fiveHourRemainingPct = p3Min;
+        p3.fiveHourResetAt = p3Reset;
+    }
+    return @[gem, p3];
+}
+
+static NSArray<TJPoolQuota *> * _Nullable TJProbeAntigravityLocal(NSTimeInterval timeout) {
+    NSString *psOut = TJRunQuickCommand(@"/bin/ps", @[@"-ax", @"-o", @"pid=,command="], 2.5);
+    if (psOut.length == 0) return nil;
+
+    NSRegularExpression *csrfRe = [NSRegularExpression regularExpressionWithPattern:@"--csrf_token(?:=|\\s+)([^\\s\"']+)" options:0 error:nil];
+    NSRegularExpression *portRe = [NSRegularExpression regularExpressionWithPattern:@"(?:127\\.0\\.0\\.1|\\[::1\\]|localhost|\\*):(\\d+)\\s*\\(LISTEN\\)" options:0 error:nil];
+    NSDictionary *statusPayload = @{@"metadata": @{@"ideName": @"antigravity", @"extensionName": @"antigravity", @"locale": @"en"}};
+
+    NSArray<TJPoolQuota *> *bestFallback = nil;
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+
+    for (NSString *rawLine in [psOut componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:ws];
+        NSString *low = line.lowercaseString;
+        if (![low containsString:@"language_server"]) continue;
+        if (![low containsString:@"antigravity"]) continue;
+
+        NSRange sp = [line rangeOfCharacterFromSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (sp.location == NSNotFound) continue;
+        NSString *pidStr = [line substringToIndex:sp.location];
+        if (pidStr.integerValue <= 0) continue;
+
+        NSString *csrf = nil;
+        NSTextCheckingResult *cm = [csrfRe firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+        if (cm && cm.numberOfRanges > 1) {
+            csrf = [line substringWithRange:[cm rangeAtIndex:1]];
+        }
+
+        NSString *lsofOut = TJRunQuickCommand(@"/usr/sbin/lsof", @[@"-nP", @"-a", @"-p", pidStr, @"-iTCP", @"-sTCP:LISTEN"], 2.5);
+        if (lsofOut.length == 0) continue;
+
+        NSMutableArray<NSNumber *> *ports = [NSMutableArray array];
+        for (NSTextCheckingResult *pm in [portRe matchesInString:lsofOut options:0 range:NSMakeRange(0, lsofOut.length)]) {
+            if (pm.numberOfRanges > 1) {
+                NSInteger p = [[lsofOut substringWithRange:[pm rangeAtIndex:1]] integerValue];
+                if (p >= 1024 && p <= 65535 && ![ports containsObject:@(p)]) {
+                    [ports addObject:@(p)];
+                }
+            }
+        }
+
+        for (NSNumber *pNum in ports) {
+            NSDictionary *summary = TJPostAntigravityLocalRPC(pNum.integerValue, @"RetrieveUserQuotaSummary", @{}, csrf, timeout);
+            if (summary) {
+                NSArray<TJPoolQuota *> *parsed = TJParseLocalQuotaSummary(summary);
+                if (parsed) return parsed;
+            }
+            NSDictionary *status = TJPostAntigravityLocalRPC(pNum.integerValue, @"GetUserStatus", statusPayload, csrf, timeout);
+            if (status && !bestFallback) {
+                bestFallback = TJParseLocalUserStatus(status);
+            }
+        }
+    }
+    return bestFallback;
+}
+
 NSArray<TJPoolQuota *> *TJProbeAllPools(void) {
     dispatch_group_t group = dispatch_group_create();
     __block TJPoolQuota *codexQ = [TJPoolQuota placeholderForPoolId:@"codex_5h"];
@@ -655,7 +899,19 @@ NSArray<TJPoolQuota *> *TJProbeAllPools(void) {
 
     dispatch_group_enter(group);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        agyQs = TJProbeAgyCLI(18.0);
+        NSArray<TJPoolQuota *> *localQs = TJProbeAntigravityLocal(2.5);
+        BOOL localHasWeekly = (localQs.count == 2 &&
+                               localQs[0].weeklyRemainingPct != nil &&
+                               localQs[1].weeklyRemainingPct != nil);
+        if (localHasWeekly) {
+            agyQs = localQs;
+        } else {
+            NSArray<TJPoolQuota *> *cliQs = TJProbeAgyCLI(18.0);
+            BOOL cliOk = (cliQs.count == 2 &&
+                          (cliQs[0].fiveHourRemainingPct != nil || cliQs[0].weeklyRemainingPct != nil ||
+                           cliQs[1].fiveHourRemainingPct != nil || cliQs[1].weeklyRemainingPct != nil));
+            agyQs = (cliOk || !localQs) ? cliQs : localQs;
+        }
         dispatch_group_leave(group);
     });
 

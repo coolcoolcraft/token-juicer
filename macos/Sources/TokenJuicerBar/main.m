@@ -493,6 +493,49 @@
     });
 }
 
+- (void)performConfirmedSelfUpdateForTag:(NSString *)latTag version:(NSString *)latVer releaseURL:(NSString *)relUrl {
+    NSTask *t = [self makeJuicerTaskWithArguments:@[@"update", @"--yes", @"--json", @"--tag", latTag]];
+    if (!t) {
+        [self showActionMessage:@"未找到内置 juicer 命令，正在打开发布页" autoDismiss:YES];
+        NSURL *u = [NSURL URLWithString:relUrl];
+        if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+        return;
+    }
+    NSMutableDictionary *env = [t.environment mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+    if ([bundlePath hasSuffix:@".app"]) {
+        env[@"TOKEN_JUICER_APP_PATH"] = bundlePath;
+    }
+    t.environment = env;
+
+    [self showActionMessage:[NSString stringWithFormat:@"正在下载并校验 v%@，请稍候...", latVer] autoDismiss:NO];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSPipe *p = [NSPipe pipe];
+        t.standardOutput = p;
+        t.standardError = [NSFileHandle fileHandleWithNullDevice];
+        NSData *data = nil;
+        @try {
+            if ([t launchAndReturnError:nil]) {
+                [t waitUntilExit];
+                data = [p.fileHandleForReading readDataToEndOfFile];
+            }
+        } @catch (NSException *ignored) {}
+        NSDictionary *res = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        BOOL ok = [res isKindOfClass:[NSDictionary class]] && [res[@"ok"] boolValue];
+        NSString *errMsg = ([res isKindOfClass:[NSDictionary class]] && [res[@"error"] isKindOfClass:[NSString class]])
+            ? res[@"error"]
+            : @"自动更新失败，请前往发布页手动下载";
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (ok) {
+                [self showActionMessage:[NSString stringWithFormat:@"校验完成，正在替换为 v%@ 并重启...", latVer] autoDismiss:NO];
+            } else {
+                [self showActionMessage:[NSString stringWithFormat:@"更新失败：%@", errMsg] autoDismiss:YES];
+            }
+        });
+    });
+}
+
 - (void)popoverDidRequestCheckUpdates {
     NSTask *t = [self makeJuicerTaskWithArguments:@[@"check-update", @"--json"]];
     if (!t) {
@@ -513,16 +556,30 @@
         } @catch (NSException *ignored) {}
         NSDictionary *info = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         BOOL hasUpdate = [info isKindOfClass:[NSDictionary class]] && [info[@"has_update"] boolValue];
-        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.1.0") : @"0.1.0";
+        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.2.3") : @"0.2.3";
         NSString *latVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_version"] ?: curVer) : curVer;
+        NSString *latTag = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_tag"] ?: [@"v" stringByAppendingString:latVer]) : [@"v" stringByAppendingString:latVer];
         NSString *relUrl = [info isKindOfClass:[NSDictionary class]] ? (info[@"release_url"] ?: @"") : @"";
         BOOL hasErr = ![info isKindOfClass:[NSDictionary class]] || (info[@"error"] && ![info[@"error"] isKindOfClass:[NSNull class]]);
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (hasUpdate) {
-                [self showActionMessage:[NSString stringWithFormat:@"发现新版本 v%@，正在打开发布页", latVer] autoDismiss:YES];
-                NSURL *u = [NSURL URLWithString:relUrl];
-                if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+                [self showActionMessage:[NSString stringWithFormat:@"发现新版本 v%@（当前 v%@）", latVer, curVer] autoDismiss:YES];
+                [NSApp activateIgnoringOtherApps:YES];
+                NSAlert *alert = [[NSAlert alloc] init];
+                alert.alertStyle = NSAlertStyleInformational;
+                alert.messageText = [NSString stringWithFormat:@"发现新版本 v%@", latVer];
+                alert.informativeText = [NSString stringWithFormat:@"当前版本：v%@\n最新版本：v%@\n\n是否立即下载、SHA256 校验并自动替换更新？\n更新完成后将自动重启 TokenJuicer。", curVer, latVer];
+                [alert addButtonWithTitle:@"立即下载并更新"];
+                [alert addButtonWithTitle:@"打开 GitHub 发布页"];
+                [alert addButtonWithTitle:@"稍后"];
+                NSModalResponse resp = [alert runModal];
+                if (resp == NSAlertFirstButtonReturn) {
+                    [self performConfirmedSelfUpdateForTag:latTag version:latVer releaseURL:relUrl];
+                } else if (resp == NSAlertSecondButtonReturn) {
+                    NSURL *u = [NSURL URLWithString:relUrl];
+                    if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+                }
             } else if (hasErr) {
                 [self showActionMessage:@"检查更新失败，请稍后重试" autoDismiss:YES];
             } else {
