@@ -175,10 +175,16 @@ def doctor() -> None:
     agy_ide = find_antigravity_ide_binary()
 
     if local_ls:
+        hub_count = sum(1 for c in local_ls if c.source_kind == "hub_file")
+        ls_desc = (
+            f"检测到 {hub_count} 个 Antigravity Hub 发现文件（daemon/hub_*.json），可直接免 CLI 读取双池水位"
+            if hub_count
+            else f"检测到 {len(local_ls)} 个本地 language_server 进程，可直接读取双池水位（无需 agy CLI）"
+        )
         table.add_row(
             "Antigravity 本地探针 (免 CLI)",
             "[green]已就绪（运行中）[/green]",
-            f"检测到 {len(local_ls)} 个本地 language_server 进程，可直接读取双池水位（无需 agy CLI）",
+            ls_desc,
         )
     elif agy_ide:
         table.add_row(

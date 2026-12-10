@@ -828,14 +828,67 @@ static NSArray<TJPoolQuota *> * _Nullable TJParseLocalUserStatus(NSDictionary *r
 }
 
 static NSArray<TJPoolQuota *> * _Nullable TJProbeAntigravityLocal(NSTimeInterval timeout) {
+    NSDictionary *statusPayload = @{@"metadata": @{@"ideName": @"antigravity", @"extensionName": @"antigravity", @"locale": @"en"}};
+    NSArray<TJPoolQuota *> *bestFallback = nil;
+
+    // Phase 1: Antigravity 2.34+ / 2.35+ Hub discovery files (~/.gemini/antigravity/daemon/hub_*.json)
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *daemonDir = [NSHomeDirectory() stringByAppendingPathComponent:@".gemini/antigravity/daemon"];
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:daemonDir error:nil];
+    if (entries.count > 0) {
+        NSMutableArray<NSDictionary *> *hubFiles = [NSMutableArray array];
+        for (NSString *name in entries) {
+            NSString *low = name.lowercaseString;
+            if ([low hasPrefix:@"hub_"] && [low hasSuffix:@".json"]) {
+                NSString *full = [daemonDir stringByAppendingPathComponent:name];
+                NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+                NSDate *mtime = attrs[NSFileModificationDate] ?: [NSDate distantPast];
+                [hubFiles addObject:@{@"path": full, @"mtime": mtime}];
+            }
+        }
+        [hubFiles sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [b[@"mtime"] compare:a[@"mtime"]];
+        }];
+        for (NSDictionary *item in hubFiles) {
+            NSData *raw = [NSData dataWithContentsOfFile:item[@"path"]];
+            if (raw.length == 0) continue;
+            id obj = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil];
+            if (![obj isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *hub = (NSDictionary *)obj;
+            pid_t pid = (pid_t)[(hub[@"pid"] ?: @0) integerValue];
+            if (pid > 0 && kill(pid, 0) != 0 && errno != EPERM) {
+                continue;
+            }
+            NSString *csrf = [hub[@"csrfToken"] isKindOfClass:[NSString class]] ? hub[@"csrfToken"] :
+                ([hub[@"csrf_token"] isKindOfClass:[NSString class]] ? hub[@"csrf_token"] : nil);
+            NSMutableArray<NSNumber *> *ports = [NSMutableArray array];
+            for (NSString *key in @[@"httpsPort", @"https_port", @"httpPort", @"http_port"]) {
+                NSInteger p = [(hub[key] ?: @0) integerValue];
+                if (p >= 1024 && p <= 65535 && ![ports containsObject:@(p)]) {
+                    [ports addObject:@(p)];
+                }
+            }
+            for (NSNumber *pNum in ports) {
+                NSDictionary *summary = TJPostAntigravityLocalRPC(pNum.integerValue, @"RetrieveUserQuotaSummary", @{}, csrf, timeout);
+                if (summary) {
+                    NSArray<TJPoolQuota *> *parsed = TJParseLocalQuotaSummary(summary);
+                    if (parsed) return parsed;
+                }
+                NSDictionary *status = TJPostAntigravityLocalRPC(pNum.integerValue, @"GetUserStatus", statusPayload, csrf, timeout);
+                if (status && !bestFallback) {
+                    bestFallback = TJParseLocalUserStatus(status);
+                }
+            }
+        }
+    }
+
+    // Phase 2: Legacy process cmdline (--csrf_token) + macOS ANTIGRAVITY_SERVER_CSRF_TOKEN env fallback
     NSString *psOut = TJRunQuickCommand(@"/bin/ps", @[@"-ax", @"-o", @"pid=,command="], 2.5);
-    if (psOut.length == 0) return nil;
+    if (psOut.length == 0) return bestFallback;
 
     NSRegularExpression *csrfRe = [NSRegularExpression regularExpressionWithPattern:@"--csrf_token(?:=|\\s+)([^\\s\"']+)" options:0 error:nil];
+    NSRegularExpression *envCsrfRe = [NSRegularExpression regularExpressionWithPattern:@"\\bANTIGRAVITY_SERVER_CSRF_TOKEN=([^\\s]+)" options:0 error:nil];
     NSRegularExpression *portRe = [NSRegularExpression regularExpressionWithPattern:@"(?:127\\.0\\.0\\.1|\\[::1\\]|localhost|\\*):(\\d+)\\s*\\(LISTEN\\)" options:0 error:nil];
-    NSDictionary *statusPayload = @{@"metadata": @{@"ideName": @"antigravity", @"extensionName": @"antigravity", @"locale": @"en"}};
-
-    NSArray<TJPoolQuota *> *bestFallback = nil;
     NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
 
     for (NSString *rawLine in [psOut componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
@@ -853,6 +906,15 @@ static NSArray<TJPoolQuota *> * _Nullable TJProbeAntigravityLocal(NSTimeInterval
         NSTextCheckingResult *cm = [csrfRe firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
         if (cm && cm.numberOfRanges > 1) {
             csrf = [line substringWithRange:[cm rangeAtIndex:1]];
+        }
+        if (csrf.length == 0) {
+            NSString *envOut = TJRunQuickCommand(@"/bin/ps", @[@"eww", @"-p", pidStr, @"-o", @"command="], 2.0);
+            if (envOut.length > 0) {
+                NSTextCheckingResult *em = [envCsrfRe firstMatchInString:envOut options:0 range:NSMakeRange(0, envOut.length)];
+                if (em && em.numberOfRanges > 1) {
+                    csrf = [envOut substringWithRange:[em rangeAtIndex:1]];
+                }
+            }
         }
 
         NSString *lsofOut = TJRunQuickCommand(@"/usr/sbin/lsof", @[@"-nP", @"-a", @"-p", pidStr, @"-iTCP", @"-sTCP:LISTEN"], 2.5);

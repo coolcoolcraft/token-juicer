@@ -1,17 +1,29 @@
 """Local Antigravity language_server Connect-RPC probe (zero `agy` CLI required).
 
 Discovers a running Antigravity Desktop / Antigravity IDE `language_server` process on
-macOS, Windows, or Linux, resolves its loopback listening port and `--csrf_token`, and
+macOS, Windows, or Linux, resolves its loopback listening port and CSRF token, and
 queries:
   1. `RetrieveUserQuotaSummary` (full 5h + 7d buckets for Gemini & Claude/GPT pools)
   2. `GetUserStatus` (per-model 5h/session quota fallback for Antigravity IDE)
+
+Discovery order:
+  1. Antigravity 2.34+ / 2.35+ Hub discovery files:
+     `~/.gemini/antigravity/daemon/hub_*.json` (contains `pid`, `httpsPort`, `httpPort`,
+     `csrfToken` directly — works identically on Windows, macOS, and Linux without
+     requiring `--csrf_token` in process argv).
+  2. Legacy process cmdline scan (`--csrf_token` / `--extension_server_port`) +
+     macOS Hub `ANTIGRAVITY_SERVER_CSRF_TOKEN` process-env fallback.
 """
 
 from __future__ import annotations
 
+import ctypes
 from dataclasses import dataclass
 from datetime import datetime
+import errno
 import json
+import os
+from pathlib import Path
 import re
 import ssl
 import subprocess
@@ -25,6 +37,7 @@ from token_juicer.probes.base import ProbeReading, parse_reset_hint
 from token_juicer.rpc_utils import run_subprocess
 
 _CSRF_RE = re.compile(r"--csrf_token(?:=|\s+)([^\s\"']+)")
+_ENV_CSRF_RE = re.compile(r"\bANTIGRAVITY_SERVER_CSRF_TOKEN=([^\s]+)")
 _EXT_PORT_RE = re.compile(r"--extension_server_port(?:=|\s+)(\d+)")
 _LSOF_PORT_RE = re.compile(r"(?:127\.0\.0\.1|\[::1\]|localhost|\*):(\d+)\s*\(LISTEN\)")
 _SS_PORT_RE = re.compile(r"(?:127\.0\.0\.1|\[::1\]|\*):(\d+)\b")
@@ -39,6 +52,146 @@ class AntigravityServerCandidate:
     csrf_token: Optional[str]
     extension_port: Optional[int]
     command: str
+    explicit_ports: tuple[int, ...] = ()
+    source_kind: str = "cmdline"
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """Fast, zero-subprocess check whether a local PID is still running."""
+    if pid <= 0:
+        return False
+    if sys.platform.startswith("win"):
+        try:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                # ERROR_ACCESS_DENIED (5) means the process exists
+                return kernel32.GetLastError() == 5
+            try:
+                exit_code = ctypes.c_ulong(0)
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return int(exit_code.value) == STILL_ACTIVE
+                return True
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError as exc:
+        return exc.errno == errno.EPERM
+
+
+def _default_daemon_dir() -> Path:
+    return Path.home() / ".gemini" / "antigravity" / "daemon"
+
+
+def discover_antigravity_hub_files(
+    daemon_dir: Optional[Path] = None,
+    *,
+    check_pid_alive: bool = True,
+) -> list[AntigravityServerCandidate]:
+    """Read Antigravity 2.34+ / 2.35+ Hub discovery files (`~/.gemini/antigravity/daemon/hub_*.json`)."""
+    root = daemon_dir or _default_daemon_dir()
+    if not root.is_dir():
+        return []
+
+    files: list[tuple[float, Path]] = []
+    try:
+        for entry in root.iterdir():
+            if not entry.is_file():
+                continue
+            name = entry.name.lower()
+            if name.startswith("hub_") and name.endswith(".json"):
+                try:
+                    mtime = entry.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                files.append((mtime, entry))
+    except OSError:
+        return []
+
+    files.sort(key=lambda pair: pair[0], reverse=True)
+    candidates: list[AntigravityServerCandidate] = []
+    seen_keys: set[tuple[int, tuple[int, ...]]] = set()
+
+    for _, path in files[:16]:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+
+        try:
+            pid = int(raw.get("pid") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if check_pid_alive and pid > 0 and not _is_pid_alive(pid):
+            continue
+
+        csrf_raw = raw.get("csrfToken") or raw.get("csrf_token") or ""
+        csrf = str(csrf_raw).strip() or None
+
+        ports: list[int] = []
+        for key in ("httpsPort", "https_port", "httpPort", "http_port", "port"):
+            val = raw.get(key)
+            if val is None:
+                continue
+            try:
+                p = int(val)
+            except (TypeError, ValueError):
+                continue
+            if 1024 <= p <= 65535 and p not in ports:
+                ports.append(p)
+
+        if not ports and not csrf:
+            continue
+
+        port_tuple = tuple(ports)
+        dedupe_key = (pid, port_tuple)
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+
+        ls_ver = str(raw.get("lsVersion") or raw.get("ls_version") or "").strip()
+        label = f"hub_file:{path.name}" + (f" (v{ls_ver})" if ls_ver else "")
+        candidates.append(
+            AntigravityServerCandidate(
+                pid=pid,
+                csrf_token=csrf,
+                extension_port=ports[-1] if ports else None,
+                command=label,
+                explicit_ports=port_tuple,
+                source_kind="hub_file",
+            )
+        )
+
+    return candidates
+
+
+def _read_macos_process_csrf_env(pid: int) -> Optional[str]:
+    """Read ANTIGRAVITY_SERVER_CSRF_TOKEN from a same-user macOS process environment."""
+    if sys.platform != "darwin" or pid <= 0:
+        return None
+    try:
+        res = run_subprocess(
+            ["ps", "eww", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout:
+            m = _ENV_CSRF_RE.search(res.stdout)
+            if m:
+                return m.group(1).strip() or None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
 
 
 def _parse_server_cmdline(pid: int, cmdline: str) -> Optional[AntigravityServerCandidate]:
@@ -61,14 +214,22 @@ def _parse_server_cmdline(pid: int, cmdline: str) -> Optional[AntigravityServerC
         csrf_token=csrf,
         extension_port=ext_port,
         command=cmdline,
+        source_kind="cmdline",
     )
 
 
 def discover_antigravity_language_servers() -> list[AntigravityServerCandidate]:
-    """Find running Antigravity `language_server` processes on macOS, Windows, or Linux."""
+    """Find running Antigravity `language_server` instances via Hub discovery files or process scan."""
     candidates: list[AntigravityServerCandidate] = []
     seen_pids: set[int] = set()
 
+    # 1. Antigravity 2.34+ / 2.35+ Hub discovery files (Windows / macOS / Linux, zero subprocesses)
+    for cand in discover_antigravity_hub_files():
+        if cand.pid > 0:
+            seen_pids.add(cand.pid)
+        candidates.append(cand)
+
+    # 2. Legacy process cmdline scan (for older Antigravity IDE / Desktop builds)
     if sys.platform.startswith("win"):
         ps_cmd = (
             "Get-CimInstance Win32_Process "
@@ -125,6 +286,17 @@ def discover_antigravity_language_servers() -> list[AntigravityServerCandidate]:
                     continue
                 cand = _parse_server_cmdline(pid, parts[1])
                 if cand is not None:
+                    if cand.csrf_token is None and sys.platform == "darwin":
+                        env_csrf = _read_macos_process_csrf_env(pid)
+                        if env_csrf:
+                            cand = AntigravityServerCandidate(
+                                pid=cand.pid,
+                                csrf_token=env_csrf,
+                                extension_port=cand.extension_port,
+                                command=cand.command,
+                                explicit_ports=cand.explicit_ports,
+                                source_kind="cmdline_env",
+                            )
                     seen_pids.add(pid)
                     candidates.append(cand)
     except (OSError, subprocess.TimeoutExpired):
@@ -476,7 +648,11 @@ def probe_antigravity_local(
     }
 
     for cand in candidates:
-        ports = discover_listening_ports(cand.pid, extension_port=cand.extension_port)
+        ports = (
+            list(cand.explicit_ports)
+            if cand.explicit_ports
+            else discover_listening_ports(cand.pid, extension_port=cand.extension_port)
+        )
         for port in ports:
             summary = _post_connect_rpc(
                 port, "RetrieveUserQuotaSummary", {}, cand.csrf_token, timeout=timeout
