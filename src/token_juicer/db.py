@@ -161,6 +161,9 @@ class JuicerDB:
             ("mode", "TEXT NOT NULL DEFAULT 'single'"),
             ("goal_text", "TEXT"),
             ("goal_items_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("goal_synced_at", "TEXT"),
+            ("user_activity_detected_at", "TEXT"),
+            ("suggested_new_goals_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("verify_cmd", "TEXT"),
             ("pending_next_prompt", "TEXT"),
             ("last_judged_turn_hash", "TEXT"),
@@ -542,6 +545,14 @@ class JuicerDB:
         keys = set(row.keys())
         raw_items = json.loads(row["goal_items_json"] or "[]") if "goal_items_json" in keys else []
         goal_items = [GoalItem(**item) for item in raw_items if isinstance(item, dict)]
+        raw_suggested = (
+            json.loads(row["suggested_new_goals_json"] or "[]")
+            if "suggested_new_goals_json" in keys
+            else []
+        )
+        suggested_new_goals = [
+            str(x).strip() for x in raw_suggested if isinstance(x, str) and str(x).strip()
+        ]
         raw_judgement = row["last_judgement_json"] if "last_judgement_json" in keys else None
         last_judgement = (
             WatchJudgement.model_validate_json(raw_judgement)
@@ -561,6 +572,9 @@ class JuicerDB:
             mode=WatchMode(raw_mode),
             goal_text=row["goal_text"] if "goal_text" in keys else None,
             goal_items=goal_items,
+            goal_synced_at=_str_to_dt(row["goal_synced_at"]) if "goal_synced_at" in keys else None,
+            user_activity_detected_at=_str_to_dt(row["user_activity_detected_at"]) if "user_activity_detected_at" in keys else None,
+            suggested_new_goals=suggested_new_goals,
             verify_cmd=row["verify_cmd"] if "verify_cmd" in keys else None,
             pending_next_prompt=row["pending_next_prompt"] if "pending_next_prompt" in keys else None,
             last_judged_turn_hash=row["last_judged_turn_hash"] if "last_judged_turn_hash" in keys else None,
@@ -592,12 +606,13 @@ class JuicerDB:
             INSERT INTO session_watches (
                 watch_id, pool_id, provider, session_id, session_title, cwd,
                 model_override, resume_prompt, mode, goal_text, goal_items_json,
+                goal_synced_at, user_activity_detected_at, suggested_new_goals_json,
                 verify_cmd, pending_next_prompt, last_judged_turn_hash,
                 last_judgement_json, consecutive_no_progress, status,
                 min_remaining_pct, min_weekly_remaining_pct, auto_repeat_on_limit,
                 max_resumes, resume_count, wait_until, last_output, last_error,
                 created_at, updated_at, last_resumed_at, ssh_host
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 watch.watch_id,
@@ -611,6 +626,9 @@ class JuicerDB:
                 watch.mode.value,
                 watch.goal_text,
                 json.dumps([g.model_dump() for g in watch.goal_items], ensure_ascii=False),
+                _dt_to_str(watch.goal_synced_at),
+                _dt_to_str(watch.user_activity_detected_at),
+                json.dumps(watch.suggested_new_goals, ensure_ascii=False),
                 watch.verify_cmd,
                 watch.pending_next_prompt,
                 watch.last_judged_turn_hash,
@@ -661,8 +679,9 @@ class JuicerDB:
             UPDATE session_watches SET
                 pool_id = ?, provider = ?, session_id = ?, session_title = ?,
                 cwd = ?, model_override = ?, resume_prompt = ?, mode = ?,
-                goal_text = ?, goal_items_json = ?, verify_cmd = ?,
-                pending_next_prompt = ?, last_judged_turn_hash = ?,
+                goal_text = ?, goal_items_json = ?, goal_synced_at = ?,
+                user_activity_detected_at = ?, suggested_new_goals_json = ?,
+                verify_cmd = ?, pending_next_prompt = ?, last_judged_turn_hash = ?,
                 last_judgement_json = ?, consecutive_no_progress = ?, status = ?,
                 min_remaining_pct = ?, min_weekly_remaining_pct = ?,
                 auto_repeat_on_limit = ?, max_resumes = ?,
@@ -681,6 +700,9 @@ class JuicerDB:
                 watch.mode.value,
                 watch.goal_text,
                 json.dumps([g.model_dump() for g in watch.goal_items], ensure_ascii=False),
+                _dt_to_str(watch.goal_synced_at),
+                _dt_to_str(watch.user_activity_detected_at),
+                json.dumps(watch.suggested_new_goals, ensure_ascii=False),
                 watch.verify_cmd,
                 watch.pending_next_prompt,
                 watch.last_judged_turn_hash,

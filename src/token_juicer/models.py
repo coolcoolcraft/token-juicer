@@ -109,6 +109,7 @@ class WatchJudgement(BaseModel):
     reason: str = ""
     remaining_items: list[str] = Field(default_factory=list)
     completed_items: list[str] = Field(default_factory=list)
+    new_user_goals: list[str] = Field(default_factory=list)
     next_prompt: Optional[str] = None
     model_used: Optional[str] = None
     judged_at: Optional[datetime] = None
@@ -150,6 +151,9 @@ class SessionWatch(BaseModel):
     mode: WatchMode = WatchMode.SINGLE
     goal_text: Optional[str] = None
     goal_items: list[GoalItem] = Field(default_factory=list)
+    goal_synced_at: Optional[datetime] = None
+    user_activity_detected_at: Optional[datetime] = None
+    suggested_new_goals: list[str] = Field(default_factory=list)
     verify_cmd: Optional[str] = None
     pending_next_prompt: Optional[str] = None
     last_judged_turn_hash: Optional[str] = None

@@ -185,29 +185,58 @@ class AntigravityProvider(ProviderPlugin):
         timeout: int = 30,
     ) -> Optional[str]:
         binary = find_agy_binary()
-        if not binary or not model.strip():
+        model_id = model.strip()
+        if not binary or not model_id:
             return None
-        cmd = [
-            binary,
-            "-p",
-            prompt,
-            "--model",
-            model.strip(),
-            "--effort",
-            "low",
-            "--disable-slash-commands",
-            "--sandbox",
-            "--output-format",
-            "json",
-            "--print-timeout",
-            f"{int(timeout)}s",
-        ]
-        if json_schema is not None:
-            cmd.extend(["--json-schema", json.dumps(json_schema, ensure_ascii=False)])
+
+        def _build_cmd(include_effort: bool) -> list[str]:
+            cmd = [
+                binary,
+                "-p",
+                prompt,
+                "--model",
+                model_id,
+            ]
+            if include_effort:
+                cmd.extend(["--effort", "low"])
+            cmd.extend(
+                [
+                    "--disable-slash-commands",
+                    "--sandbox",
+                    "--output-format",
+                    "json",
+                    "--print-timeout",
+                    f"{int(timeout)}s",
+                ]
+            )
+            if json_schema is not None:
+                cmd.extend(["--json-schema", json.dumps(json_schema, ensure_ascii=False)])
+            return cmd
+
+        has_effort_suffix = any(
+            model_id.lower().endswith(sfx)
+            for sfx in ("-minimal", "-low", "-medium", "-high", "-max")
+        )
         try:
             proc = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout + 5, check=False
+                _build_cmd(include_effort=not has_effort_suffix),
+                capture_output=True,
+                text=True,
+                timeout=timeout + 5,
+                check=False,
             )
+            if (
+                proc.returncode != 0
+                and not has_effort_suffix
+                and "conflicts with --effort" in (proc.stderr + proc.stdout).lower()
+            ):
+                proc = subprocess.run(
+                    _build_cmd(include_effort=False),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout + 5,
+                    check=False,
+                )
         except (OSError, subprocess.TimeoutExpired):
             return None
         if proc.returncode != 0:

@@ -76,6 +76,21 @@ class UpdateWatchRequest(BaseModel):
     goal_text: Optional[str] = None
     goal_items: Optional[list[GoalItem]] = None
     verify_cmd: Optional[str] = None
+    restart: Optional[bool] = None
+
+
+class SyncWatchGoalsRequest(BaseModel):
+    apply: bool = False
+    restart: bool = False
+
+
+class AckActivityRequest(BaseModel):
+    resume: bool = False
+
+
+class SuggestedGoalsActionRequest(BaseModel):
+    action: str = "adopt"  # "adopt" | "dismiss"
+    goals: Optional[list[str]] = None
 
 
 class ExtractGoalRequest(BaseModel):
@@ -141,7 +156,7 @@ def create_app(
             if worker is not None:
                 worker.join(timeout=2.0)
 
-    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.0", lifespan=_lifespan)
+    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.1", lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -404,7 +419,22 @@ def create_app(
             ),
             None,
         )
+        def _mark_goal_synced(watch_obj, now_ts: datetime) -> None:
+            anchor = now_ts
+            act = watch_obj.user_activity_detected_at
+            if act is not None:
+                try:
+                    if (act.tzinfo is None) == (now_ts.tzinfo is None) and act > now_ts:
+                        anchor = act
+                    elif (act.tzinfo is None) != (now_ts.tzinfo is None) and act.replace(tzinfo=None) > now_ts.replace(tzinfo=None):
+                        anchor = act
+                except Exception:
+                    pass
+            watch_obj.goal_synced_at = anchor
+            watch_obj.user_activity_detected_at = None
+
         if existing is not None:
+            now = datetime.now().astimezone()
             existing.pool_id = req.pool_id
             existing.session_title = req.session_title
             existing.resume_prompt = req.resume_prompt
@@ -417,10 +447,12 @@ def create_app(
             existing.verify_cmd = norm_verify
             existing.consecutive_no_progress = 0
             existing.last_judged_turn_hash = None
+            existing.suggested_new_goals = []
+            _mark_goal_synced(existing, now)
             if not req.wait_for_next_reset:
                 existing.wait_until = None
             existing.status = target_status
-            existing.updated_at = datetime.now().astimezone()
+            existing.updated_at = now
             engine.db.update_watch(existing)
             if should_check_now:
                 background_tasks.add_task(_run_watch_check_bg, False)
@@ -450,11 +482,26 @@ def create_app(
             background_tasks.add_task(_run_watch_check_bg, False)
         return {"watch": watch.model_dump(mode="json"), "deduplicated": False}
 
+    def _sync_anchor_now(watch_obj, now_ts: datetime) -> None:
+        anchor = now_ts
+        act = watch_obj.user_activity_detected_at
+        if act is not None:
+            try:
+                if (act.tzinfo is None) == (now_ts.tzinfo is None) and act > now_ts:
+                    anchor = act
+                elif (act.tzinfo is None) != (now_ts.tzinfo is None) and act.replace(tzinfo=None) > now_ts.replace(tzinfo=None):
+                    anchor = act
+            except Exception:
+                pass
+        watch_obj.goal_synced_at = anchor
+        watch_obj.user_activity_detected_at = None
+
     @app.patch("/api/watches/{watch_id}")
-    def update_watch(watch_id: str, req: UpdateWatchRequest) -> dict:
+    def update_watch(watch_id: str, req: UpdateWatchRequest, background_tasks: BackgroundTasks) -> dict:
         w = engine.db.get_watch(watch_id)
         if w is None:
             raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
+        now = datetime.now().astimezone()
         if req.pool_id is not None:
             w.pool_id = req.pool_id
         if req.session_title is not None and req.session_title.strip():
@@ -469,10 +516,17 @@ def create_app(
             w.max_resumes = req.max_resumes
         if req.mode is not None:
             w.mode = req.mode
+        goals_changed = False
         if req.goal_text is not None:
             w.goal_text = req.goal_text.strip() or None
+            goals_changed = True
         if req.goal_items is not None:
             w.goal_items = req.goal_items
+            goals_changed = True
+        if goals_changed:
+            _sync_anchor_now(w, now)
+            w.suggested_new_goals = []
+            w.last_judged_turn_hash = None
         if req.verify_cmd is not None:
             w.verify_cmd = req.verify_cmd.strip() or None
         if req.wait_for_next_reset is not None:
@@ -484,9 +538,143 @@ def create_app(
                     w.wait_until = pool.window_reset_at
         elif req.min_remaining_pct is not None or req.min_weekly_remaining_pct is not None:
             w.wait_until = None
-        w.updated_at = datetime.now().astimezone()
+        if req.restart:
+            _sync_anchor_now(w, now)
+            w.suggested_new_goals = []
+            w.resume_count = 0
+            w.consecutive_no_progress = 0
+            w.last_judged_turn_hash = None
+            w.pending_next_prompt = None
+            w.last_error = None
+            w.wait_until = None
+            w.status = WatchStatus.OBSERVING if w.mode == WatchMode.AUTONOMOUS else WatchStatus.WAITING_RESET
+        w.updated_at = now
         engine.db.update_watch(w)
+        if req.restart and bg_watcher_enabled:
+            background_tasks.add_task(_run_watch_check_bg, False)
         return {"watch": w.model_dump(mode="json")}
+
+    @app.post("/api/watches/{watch_id}/sync-goals")
+    def sync_watch_goals(
+        watch_id: str,
+        background_tasks: BackgroundTasks,
+        req: Optional[SyncWatchGoalsRequest] = None,
+    ) -> dict:
+        w = engine.db.get_watch(watch_id)
+        if w is None:
+            raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
+        goal_text, items = engine.extract_session_goal(
+            pool_id=w.pool_id,
+            session_id=w.session_id,
+            session_title=w.session_title,
+            ssh_host=w.ssh_host,
+        )
+        apply_now = bool(req and req.apply)
+        restart_now = bool(req and req.restart)
+        if apply_now:
+            now = datetime.now().astimezone()
+            w.goal_text = goal_text
+            w.goal_items = items
+            _sync_anchor_now(w, now)
+            w.suggested_new_goals = []
+            w.last_judged_turn_hash = None
+            if restart_now:
+                w.resume_count = 0
+                w.consecutive_no_progress = 0
+                w.pending_next_prompt = None
+                w.last_error = None
+                w.wait_until = None
+                w.status = WatchStatus.OBSERVING if w.mode == WatchMode.AUTONOMOUS else WatchStatus.WAITING_RESET
+            w.updated_at = now
+            engine.db.update_watch(w)
+            if restart_now and bg_watcher_enabled:
+                background_tasks.add_task(_run_watch_check_bg, False)
+        return {
+            "goal_text": goal_text,
+            "items": [i.model_dump(mode="json") for i in items],
+            "watch": w.model_dump(mode="json"),
+        }
+
+    @app.post("/api/watches/{watch_id}/ack-activity")
+    def ack_watch_activity(
+        watch_id: str,
+        background_tasks: BackgroundTasks,
+        req: Optional[AckActivityRequest] = None,
+    ) -> dict:
+        w = engine.db.get_watch(watch_id)
+        if w is None:
+            raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
+        now = datetime.now().astimezone()
+        _sync_anchor_now(w, now)
+        w.last_error = None
+        should_resume = bool(req and req.resume)
+        if should_resume:
+            w.status = WatchStatus.OBSERVING if w.mode == WatchMode.AUTONOMOUS else WatchStatus.WAITING_RESET
+            w.consecutive_no_progress = 0
+            w.last_judged_turn_hash = None
+        w.updated_at = now
+        engine.db.update_watch(w)
+        if should_resume and bg_watcher_enabled:
+            background_tasks.add_task(_run_watch_check_bg, False)
+        return {"watch": w.model_dump(mode="json")}
+
+    @app.post("/api/watches/{watch_id}/suggested-goals")
+    def handle_suggested_goals(
+        watch_id: str,
+        req: SuggestedGoalsActionRequest,
+        background_tasks: BackgroundTasks,
+    ) -> dict:
+        w = engine.db.get_watch(watch_id)
+        if w is None:
+            raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
+        now = datetime.now().astimezone()
+        action = (req.action or "adopt").strip().lower()
+        if action == "adopt":
+            incoming = req.goals if req.goals is not None else w.suggested_new_goals
+            existing_lower = {g.text.strip().lower() for g in w.goal_items if g.text.strip()}
+            added: list[str] = []
+            for raw in incoming:
+                txt = str(raw).strip()
+                if txt and txt.lower() not in existing_lower:
+                    w.goal_items.append(GoalItem(text=txt, done=False))
+                    existing_lower.add(txt.lower())
+                    added.append(txt)
+            w.goal_text = "；".join(g.text for g in w.goal_items) or w.goal_text
+            w.suggested_new_goals = []
+            _sync_anchor_now(w, now)
+            w.consecutive_no_progress = 0
+            w.last_judged_turn_hash = None
+            w.last_error = None
+            w.status = WatchStatus.OBSERVING if w.mode == WatchMode.AUTONOMOUS else WatchStatus.WAITING_RESET
+            w.updated_at = now
+            engine.db.update_watch(w)
+            engine.db.log_event(
+                event_type="watch_goals_adopted",
+                message=f"已采纳 {len(added)} 项新目标并继续托管: {w.session_title} ({w.watch_id})",
+                pool_id=w.pool_id,
+                now=now,
+            )
+            if bg_watcher_enabled:
+                background_tasks.add_task(_run_watch_check_bg, False)
+            return {"watch": w.model_dump(mode="json"), "added": added}
+
+        w.suggested_new_goals = []
+        _sync_anchor_now(w, now)
+        all_done = bool(w.goal_items) and all(g.done for g in w.goal_items)
+        if all_done and w.status == WatchStatus.NEEDS_ATTENTION:
+            w.status = WatchStatus.COMPLETED
+            w.last_error = None
+            w.pending_next_prompt = None
+            w.wait_until = None
+            engine.db.log_event(
+                event_type="watch_completed",
+                message=f"用户忽略新增目标建议并完成托管: {w.session_title} ({w.watch_id})",
+                pool_id=w.pool_id,
+                now=now,
+            )
+        w.updated_at = now
+        engine.db.update_watch(w)
+        return {"watch": w.model_dump(mode="json"), "added": []}
 
     @app.post("/api/watches/tick")
     def tick_watches() -> dict:
@@ -509,11 +697,13 @@ def create_app(
         w = engine.db.get_watch(watch_id)
         if w is None:
             raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
+        now = datetime.now().astimezone()
+        _sync_anchor_now(w, now)
         w.status = WatchStatus.OBSERVING if w.mode == WatchMode.AUTONOMOUS else WatchStatus.WAITING_RESET
         w.consecutive_no_progress = 0
         w.last_judged_turn_hash = None
         w.last_error = None
-        w.updated_at = datetime.now().astimezone()
+        w.updated_at = now
         engine.db.update_watch(w)
         if bg_watcher_enabled:
             background_tasks.add_task(_run_watch_check_bg, False)
@@ -529,6 +719,8 @@ def create_app(
         w.wait_until = None
         w.pending_next_prompt = None
         w.last_error = None
+        w.suggested_new_goals = []
+        w.user_activity_detected_at = None
         w.updated_at = now
         engine.db.update_watch(w)
         engine.db.log_event(

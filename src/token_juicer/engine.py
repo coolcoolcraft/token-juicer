@@ -305,6 +305,7 @@ class JuicerEngine:
             mode=mode,
             goal_text=goal_text,
             goal_items=goal_items or [],
+            goal_synced_at=ts,
             verify_cmd=verify_cmd,
         )
         self.db.create_watch(watch)
@@ -380,6 +381,10 @@ class JuicerEngine:
                     watch.last_judgement = step.judgement
                 if step.turn_hash_seen:
                     watch.last_judged_turn_hash = step.turn_hash_seen
+                if step.user_activity_detected_at is not None:
+                    watch.user_activity_detected_at = step.user_activity_detected_at
+                if step.suggested_new_goals is not None:
+                    watch.suggested_new_goals = step.suggested_new_goals
 
                 if step.kind == "skip_running":
                     if step.goal_items is not None or step.judgement is not None or step.turn_hash_seen:
@@ -432,6 +437,8 @@ class JuicerEngine:
                     watch.last_error = None
                     watch.wait_until = None
                     watch.pending_next_prompt = None
+                    watch.suggested_new_goals = []
+                    watch.user_activity_detected_at = None
                     watch.updated_at = ts
                     self.db.update_watch(watch)
                     self.db.log_event(

@@ -94,7 +94,7 @@ def _list_codex_models_rpc(cmd: list[str], timeout: int = 6) -> list[dict[str, s
                 "id": 1,
                 "method": "initialize",
                 "params": {
-                    "clientInfo": {"name": "token-juicer", "version": "0.2.0"},
+                    "clientInfo": {"name": "token-juicer", "version": "0.2.1"},
                     "capabilities": {},
                 },
             }
@@ -177,7 +177,7 @@ def _read_codex_thread(
                 "id": 1,
                 "method": "initialize",
                 "params": {
-                    "clientInfo": {"name": "token-juicer", "version": "0.2.0"},
+                    "clientInfo": {"name": "token-juicer", "version": "0.2.1"},
                     "capabilities": {},
                 },
             }
@@ -295,6 +295,8 @@ def parse_codex_thread_snapshot(
 
         items = turn.get("items") if isinstance(turn.get("items"), list) else []
         last_item_type = ""
+        turn_users: list[str] = []
+        turn_agents: list[str] = []
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -315,12 +317,17 @@ def parse_codex_thread_snapshot(
             if not text:
                 continue
             if "user" in itype:
-                snippets.append(f"用户: {text[:600]}")
+                turn_users.append(text[:600])
                 ts = parse_reset_hint(turn.get("updatedAt") or turn.get("createdAt"), now)
                 if ts:
                     last_user_at = ts
             elif "agent" in itype or "assistant" in itype:
-                snippets.append(f"助手: {text[:900]}")
+                turn_agents.append(text[:900])
+
+        for u in turn_users:
+            snippets.append(f"用户: {u}")
+        if turn_agents:
+            snippets.append(f"助手: {turn_agents[-1]}")
 
         if (
             is_last_turn
@@ -330,7 +337,7 @@ def parse_codex_thread_snapshot(
         ):
             run_state = SessionRunState.RUNNING
 
-    recent_turns = "\n".join(snippets[-6:])[-3500:]
+    recent_turns = "\n".join(snippets[-8:])[-3500:]
     turn_hash = (
         hashlib.sha256(recent_turns.encode("utf-8", errors="ignore")).hexdigest()[:16]
         if recent_turns
@@ -400,21 +407,28 @@ class CodexProvider(ProviderPlugin):
                     return parse_codex_thread_snapshot(session_id, payload)
             return SessionSnapshot(session_id=session_id, provider="codex")
 
-        if has_pending_queue_for_thread(session_id):
+        pending_queue = has_pending_queue_for_thread(session_id)
+        binary = find_codex_binary()
+        if not binary:
             return SessionSnapshot(
                 session_id=session_id,
                 provider="codex",
-                run_state=SessionRunState.RUNNING,
-                raw_metadata={"pending_queue": True},
+                run_state=SessionRunState.RUNNING if pending_queue else SessionRunState.UNKNOWN,
+                raw_metadata={"pending_queue": pending_queue},
             )
-
-        binary = find_codex_binary()
-        if not binary:
-            return SessionSnapshot(session_id=session_id, provider="codex")
         payload = _read_codex_thread([binary, "app-server"], session_id)
         if not payload:
-            return SessionSnapshot(session_id=session_id, provider="codex")
-        return parse_codex_thread_snapshot(session_id, payload)
+            return SessionSnapshot(
+                session_id=session_id,
+                provider="codex",
+                run_state=SessionRunState.RUNNING if pending_queue else SessionRunState.UNKNOWN,
+                raw_metadata={"pending_queue": pending_queue},
+            )
+        snap = parse_codex_thread_snapshot(session_id, payload)
+        if pending_queue:
+            snap.run_state = SessionRunState.RUNNING
+            snap.raw_metadata["pending_queue"] = True
+        return snap
 
     def run_judge_prompt(
         self,

@@ -143,6 +143,16 @@
       margin-top: 10px; padding: 10px; border-radius: 10px;
       background: rgba(2, 6, 23, 0.65); border: 1px solid rgba(56, 189, 248, 0.3);
     }
+    .watch-notice {
+      margin-top: 8px; padding: 8px 10px; border-radius: 10px;
+      background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.28);
+      font-size: 0.78rem; color: var(--text);
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .watch-notice.suggest {
+      background: rgba(167, 139, 250, 0.1); border-color: rgba(167, 139, 250, 0.35);
+    }
+    .watch-notice-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     pre {
       background: rgba(2, 6, 23, 0.85); border: 1px solid var(--border); border-radius: 10px;
       padding: 10px; overflow-x: auto; font-size: 0.78rem; white-space: pre-wrap; color: #cbd5e1;
@@ -632,6 +642,8 @@
       }
     }
 
+    let editingWatchFreshGoals = false;
+
     function renderWatchesList() {
       const watches = cachedWatches;
       document.getElementById("watches-list").innerHTML = watches.length ? watches.map(w => {
@@ -650,7 +662,28 @@
         const judgeHtml = w.last_judgement
           ? `<div class="task-meta" style="color:var(--accent)">🧠 裁判 (${esc(w.last_judgement.decision)} · ${(Number(w.last_judgement.confidence || 0) * 100).toFixed(0)}%): ${esc(w.last_judgement.reason)}</div>`
           : '';
+        const shouldResumeOnAck = (w.status === "paused" || w.status === "needs_attention");
+        const activityBannerHtml = w.user_activity_detected_at ? `
+          <div class="watch-notice">
+            <span>💬 检测到你在托管后有新对话，目标可能已变更</span>
+            <div class="watch-notice-actions">
+              <button class="btn-sm" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', false, this)">🔄 重新提炼目标</button>
+              <button class="btn-sm btn-ghost" onclick="ackWatchActivity('${esc(w.watch_id)}', ${shouldResumeOnAck}, this)">${shouldResumeOnAck ? '沿用旧目标继续' : '忽略'}</button>
+            </div>
+          </div>` : '';
+        const suggested = w.suggested_new_goals || [];
+        const allOldDone = goals.length > 0 && doneCount === goals.length;
+        const suggestedBannerHtml = suggested.length ? `
+          <div class="watch-notice suggest">
+            <div>🆕 检测到对话中新增了 ${suggested.length} 项用户目标：${suggested.map(g => `<span class="badge probe" style="margin:2px 4px 2px 0">${esc(g)}</span>`).join('')}</div>
+            <div class="watch-notice-actions">
+              <button class="btn-sm btn-green" onclick="handleSuggestedGoals('${esc(w.watch_id)}', 'adopt', this)">✅ 采纳并继续托管</button>
+              <button class="btn-sm btn-ghost" onclick="handleSuggestedGoals('${esc(w.watch_id)}', 'dismiss', this)">${(allOldDone && w.status === 'needs_attention') ? '忽略并标为完成' : '忽略'}</button>
+            </div>
+          </div>` : '';
         const isEditing = editingWatchId === w.watch_id;
+        const editGoalsText = goals.length ? goals.map(g => g.text).join("\n") : (w.goal_text || "");
+        const canRestart = (w.status === "completed" || w.status === "paused" || w.status === "needs_attention");
         return `
           <div class="task-item">
             <div class="task-top">
@@ -658,14 +691,23 @@
               <span style="display:flex;gap:6px;align-items:center">${modeBadge}<span class="badge ${stCls}">${esc(stCn)}</span></span>
             </div>
             <div class="task-meta">
-              ${esc(POOL_LABEL[w.pool_id] || w.pool_id)}${w.ssh_host ? ` · 🌐 ${esc(w.ssh_host)}` : ' · 本机'} · 触发 ${esc(condText)} · 已续跑 ${w.resume_count}/${w.max_resumes} 次${esc(until)}${w.verify_cmd ? ` · 门禁: <code>${esc(w.verify_cmd)}</code>` : ''}
+              ${esc(POOL_LABEL[w.pool_id] || w.pool_id)}${w.ssh_host ? ` · 🌐 ${esc(w.ssh_host)}` : ' · 本机'} · 会话 <code>#${esc((w.session_id || '').slice(0, 8))}</code> · 触发 ${esc(condText)} · 已续跑 ${w.resume_count}/${w.max_resumes} 次${esc(until)}${w.verify_cmd ? ` · 门禁: <code>${esc(w.verify_cmd)}</code>` : ''}
             </div>
             ${goalHtml}
             ${judgeHtml}
+            ${activityBannerHtml}
+            ${suggestedBannerHtml}
             ${w.last_output ? `<pre>${esc(w.last_output.slice(0, 280))}</pre>` : ''}
             ${w.last_error ? `<div style="color:var(--amber);font-size:0.8rem;margin-top:6px">${esc(w.last_error)}</div>` : ''}
             ${isEditing ? `
               <div class="edit-panel">
+                ${isAuto ? `
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                    <label style="margin:0">托管目标清单（每行一项）</label>
+                    <button type="button" class="btn-sm" id="btn_sync_goals_${esc(w.watch_id)}" onclick="syncGoalsInEdit('${esc(w.watch_id)}', this)">🔄 从最新对话重新提炼</button>
+                  </div>
+                  <textarea id="edit_goals_${esc(w.watch_id)}" style="min-height:68px;margin-bottom:8px" placeholder="每行填写一条核心目标，或点击右上角从最新对话重新提炼...">${esc(editGoalsText)}</textarea>
+                ` : ''}
                 <label style="margin-top:0">续跑指令</label>
                 <textarea id="edit_prompt_${esc(w.watch_id)}" style="min-height:54px">${esc(w.resume_prompt || "")}</textarea>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">
@@ -693,13 +735,17 @@
                 <label style="margin-top:6px">客观验证命令（可选）</label>
                 <input id="edit_verify_${esc(w.watch_id)}" value="${esc(w.verify_cmd || '')}" placeholder="例如 uv run pytest -q" />
                 <div class="task-actions">
-                  <button class="btn-sm btn-green" onclick="saveEditWatch('${esc(w.watch_id)}', this)">💾 保存修改</button>
+                  ${canRestart ? `<button class="btn-sm btn-green" onclick="saveEditWatch('${esc(w.watch_id)}', true, this)">🚀 保存并开启新一轮</button>` : ''}
+                  <button class="btn-sm ${canRestart ? '' : 'btn-green'}" onclick="saveEditWatch('${esc(w.watch_id)}', false, this)">💾 保存修改</button>
                   <button class="btn-sm btn-ghost" onclick="cancelEditWatch()">取消</button>
                 </div>
               </div>
             ` : `
               <div class="task-actions">
-                <button class="btn-sm btn-green" onclick="runWatchNow('${esc(w.watch_id)}', this)">⚡ 立即续跑</button>
+                ${w.status === 'completed'
+                  ? `<button class="btn-sm btn-green" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', true, this)">🔄 同步新目标并续托</button>`
+                  : `<button class="btn-sm btn-green" onclick="runWatchNow('${esc(w.watch_id)}', this)">⚡ 立即续跑</button>`}
+                ${(isAuto && w.status !== 'completed') ? `<button class="btn-sm" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', false, this)">🔄 同步目标</button>` : ''}
                 <button class="btn-sm" onclick="startEditWatch('${esc(w.watch_id)}')">✏️ 编辑</button>
                 ${w.status !== 'completed' ? `<button class="btn-sm btn-green" onclick="completeWatch('${esc(w.watch_id)}')">✅ 标记完成</button>` : ''}
                 ${(w.status === 'paused' || w.status === 'needs_attention')
@@ -714,16 +760,83 @@
 
     function startEditWatch(id) {
       editingWatchId = id;
+      editingWatchFreshGoals = false;
       renderWatchesList();
     }
 
     function cancelEditWatch() {
       editingWatchId = null;
+      editingWatchFreshGoals = false;
       renderWatchesList();
     }
 
-    async function saveEditWatch(id, btn) {
-      await withBusy(btn, "保存中...", async () => {
+    async function syncGoalsInEdit(id, btn) {
+      const box = document.getElementById(`edit_goals_${id}`);
+      await withBusy(btn, "提炼中...", async () => {
+        if (box) box.placeholder = "正在分析最新对话并提炼目标清单...";
+        const resp = await fetch(`/api/watches/${id}/sync-goals`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ apply: false, restart: false }),
+        });
+        if (!resp.ok) { toast("重新提炼目标失败，请手动修改"); return; }
+        const data = await resp.json();
+        const lines = (data.items || []).map(i => i.text).filter(Boolean);
+        if (box) {
+          box.value = lines.length ? lines.join("\n") : (data.goal_text || "");
+          box.focus();
+        }
+        editingWatchFreshGoals = true;
+        toast("已从最新对话提炼目标，请确认后保存");
+      });
+    }
+
+    async function openAndSyncWatchGoals(id, _forRestart, _btn) {
+      editingWatchId = id;
+      editingWatchFreshGoals = false;
+      renderWatchesList();
+      const syncBtn = document.getElementById(`btn_sync_goals_${id}`);
+      if (syncBtn) {
+        await syncGoalsInEdit(id, syncBtn);
+      }
+    }
+
+    async function ackWatchActivity(id, shouldResume, btn) {
+      await withBusy(btn, "处理中...", async () => {
+        const resp = await fetch(`/api/watches/${id}/ack-activity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ resume: !!shouldResume }),
+        });
+        if (!resp.ok) { toast("操作失败"); return; }
+        toast(shouldResume ? "已沿用旧目标并恢复托管" : "已忽略新对话提示");
+        refresh();
+        if (shouldResume) {
+          setTimeout(refresh, 2500);
+          setTimeout(refresh, 7000);
+        }
+      });
+    }
+
+    async function handleSuggestedGoals(id, action, btn) {
+      await withBusy(btn, "处理中...", async () => {
+        const resp = await fetch(`/api/watches/${id}/suggested-goals`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        if (!resp.ok) { toast("处理新目标失败"); return; }
+        toast(action === "adopt" ? "已采纳新目标并继续托管" : "已忽略新增目标建议");
+        refresh();
+        if (action === "adopt") {
+          setTimeout(refresh, 2500);
+          setTimeout(refresh, 7000);
+        }
+      });
+    }
+
+    async function saveEditWatch(id, restart, btn) {
+      await withBusy(btn, restart ? "启动中..." : "保存中...", async () => {
         const minVal = document.getElementById(`edit_min_${id}`).value;
         const wkVal = document.getElementById(`edit_min_weekly_${id}`).value;
         const body = {
@@ -733,7 +846,23 @@
           min_weekly_remaining_pct: wkVal === "" ? 1 : Number(wkVal),
           max_resumes: Number(document.getElementById(`edit_max_${id}`).value || 5),
           verify_cmd: (document.getElementById(`edit_verify_${id}`)?.value || "").trim(),
+          restart: !!restart,
         };
+        const goalsEl = document.getElementById(`edit_goals_${id}`);
+        if (goalsEl) {
+          const existing = cachedWatches.find(x => x.watch_id === id);
+          const doneMap = new Set(
+            ((existing && existing.goal_items) || [])
+              .filter(g => g.done)
+              .map(g => String(g.text || "").trim().toLowerCase())
+          );
+          const lines = goalsEl.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+          body.goal_items = lines.map(text => ({
+            text,
+            done: (!restart && !editingWatchFreshGoals) ? doneMap.has(text.toLowerCase()) : false,
+          }));
+          body.goal_text = lines.join("；");
+        }
         const resp = await fetch(`/api/watches/${id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -741,8 +870,13 @@
         });
         if (!resp.ok) { toast("保存失败"); return; }
         editingWatchId = null;
-        toast("已更新续跑配置");
+        editingWatchFreshGoals = false;
+        toast(restart ? "已更新目标并开启新一轮托管，正在后台检查..." : "已更新续跑配置");
         refresh();
+        if (restart) {
+          setTimeout(refresh, 2500);
+          setTimeout(refresh, 7000);
+        }
       });
     }
 
@@ -984,7 +1118,7 @@
         ? `<button type="button" class="btn-sm btn-amber" onclick="installRemoteSidecar('${esc(s.ssh_host)}', this)">部署远程续跑桥</button>`
         : "";
       document.getElementById("selected-banner").innerHTML =
-        `<span><b>已选中：</b>${esc(s.title)}</span><span style="display:flex;gap:6px;align-items:center">${sshBadge}${remoteSidecarBtn}</span>`;
+        `<span><b>已选中：</b>${esc(s.title)} <code style="color:var(--muted);font-size:0.75rem">#${esc((s.session_id || '').slice(0, 8))}</code></span><span style="display:flex;gap:6px;align-items:center">${sshBadge}${remoteSidecarBtn}</span>`;
       renderSessionsList();
       if (document.getElementById("w_mode").value === "autonomous") {
         document.getElementById("w_goal_items").value = "";

@@ -43,6 +43,7 @@ JUDGE_SCHEMA: dict = {
         "reason": {"type": "string"},
         "completed_items": {"type": "array", "items": {"type": "string"}},
         "remaining_items": {"type": "array", "items": {"type": "string"}},
+        "new_user_goals": {"type": "array", "items": {"type": "string"}},
         "next_prompt": {"type": "string"},
     },
     "required": ["decision", "confidence", "reason", "next_prompt"],
@@ -58,6 +59,8 @@ class SupervisorAction:
     goal_items: Optional[list[GoalItem]] = None
     turn_hash_seen: Optional[str] = None
     no_progress_increment: bool = False
+    user_activity_detected_at: Optional[datetime] = None
+    suggested_new_goals: Optional[list[str]] = None
 
 
 def _parse_json_object(raw: Optional[str]) -> Optional[dict]:
@@ -94,7 +97,8 @@ def extract_goal(
         return fallback_text, [GoalItem(text=fallback_text, done=False)]
 
     prompt = (
-        "你是任务目标提炼助手。请根据以下对话上下文，提炼出用户当前尚未彻底收尾的核心任务清单（1~5条，简明扼要，不要编造未提及的需求）。\n"
+        "你是任务目标提炼助手。请以【最近对话】中最后 1~2 轮「用户」明确下达的任务指令为核心锚点，"
+        "提炼出当前阶段尚未彻底收尾的核心任务清单（1~5条，简明扼要，不要编造未提及的需求，忽略已完成的历史阶段，也不要把助手礼貌询问的顺便优化算作目标）。\n"
         "请只输出严格 JSON：{\"goal_summary\": \"一句话总结\", \"items\": [\"待办1\", \"待办2\"]}\n\n"
         f"会话标题：{session_title}\n"
         f"最近对话：\n{recent_turns[-3000:]}"
@@ -196,6 +200,36 @@ def _sync_goal_items(
     return updated
 
 
+def _is_after(a: Optional[datetime], b: Optional[datetime], margin_seconds: int = 5) -> bool:
+    if a is None or b is None:
+        return False
+    if (a.tzinfo is None) != (b.tzinfo is None):
+        a_cmp = a.replace(tzinfo=None)
+        b_cmp = b.replace(tzinfo=None)
+    else:
+        a_cmp = a
+        b_cmp = b
+    return a_cmp > b_cmp + timedelta(seconds=margin_seconds)
+
+
+def _dedupe_new_goals(existing: list[GoalItem], candidates: list[str]) -> list[str]:
+    existing_lower = [g.text.strip().lower() for g in existing if g.text.strip()]
+    seen: list[str] = []
+    out: list[str] = []
+    for raw in candidates:
+        text = str(raw).strip()
+        if not text:
+            continue
+        low = text.lower()
+        if any(e == low or e in low or low in e for e in existing_lower):
+            continue
+        if any(s == low or s in low or low in s for s in seen):
+            continue
+        seen.append(low)
+        out.append(text)
+    return out[:6]
+
+
 def evaluate_watch_step(
     watch: SessionWatch,
     pool_eval: PoolEvaluation,
@@ -210,15 +244,18 @@ def evaluate_watch_step(
     if snapshot.run_state == SessionRunState.RUNNING:
         return SupervisorAction(kind="skip_running", reason="会话仍在运行中")
 
-    # L0.2 Yield immediately if a human replied after our last autonomous resume
-    if (
-        watch.last_resumed_at is not None
-        and snapshot.last_user_at is not None
-        and snapshot.last_user_at > watch.last_resumed_at + timedelta(seconds=5)
-    ):
+    # L0.2 Yield immediately if a human sent a new message after last resume or last goal sync
+    ack_anchor = watch.goal_synced_at or watch.created_at
+    takeover_anchor = (
+        watch.last_resumed_at
+        if watch.last_resumed_at is not None and _is_after(watch.last_resumed_at, ack_anchor, 0)
+        else ack_anchor
+    )
+    if snapshot.last_user_at is not None and _is_after(snapshot.last_user_at, takeover_anchor, 5):
         return SupervisorAction(
             kind="human_takeover",
-            reason="检测到真人在最近一次续跑后接管了对话，已自动暂停托管",
+            reason="检测到真人在托管后发送了新消息，已自动暂停等待确认是否更新目标",
+            user_activity_detected_at=snapshot.last_user_at,
         )
 
     # L0.3 Approval / interactive gate
@@ -321,12 +358,14 @@ def evaluate_watch_step(
     judge_prompt = (
         "你是严格的任务监工裁判。请对照【托管目标】，判断该 AI 会话最近一轮停下来后应该怎么处理。\n"
         "决策规则（宁可保守，绝不画蛇添足）：\n"
-        "- DONE：目标已全部完成（若助手只是礼貌性问要不要做目标之外的顺便优化/文档，也算 DONE）。\n"
+        "- DONE：当前【托管目标】已全部完成（若助手只是礼貌性问要不要做目标之外的顺便优化/文档，也算 DONE）。\n"
         "- CONTINUE：目标中仍有明确未完成项，助手只是做完一部分就总结停下。\n"
         "- WAIT_HUMAN：需要人工拍板、授权、补充外部信息，或连续无进展/你拿不准。\n"
+        "- new_user_goals：仅当最近对话中【用户本人】明确提出了不在【托管目标】清单里的新需求时才填写，绝不把助手主动建议的扩展项算作新目标，否则留空数组 []。\n"
         "请只输出严格 JSON（不要 markdown 代码块或多余文字），必须包含以下全部字段：\n"
         '{"decision": "CONTINUE|DONE|WAIT_HUMAN", "confidence": 0.92, "reason": "简短中文理由", '
         '"completed_items": ["已完成目标原文"], "remaining_items": ["未完成目标原文"], '
+        '"new_user_goals": [], '
         '"next_prompt": "若为 CONTINUE 则给出发给助手的下一步具体指令，否则留空字符串"}\n'
         "其中 confidence 为 0.0 到 1.0 之间的小数（例如非常确定给 0.9~0.98）。\n\n"
         f"【托管目标】\n{goal_lines}\n\n"
@@ -359,6 +398,10 @@ def evaluate_watch_step(
     remaining_items = [
         str(x) for x in (parsed.get("remaining_items") or []) if isinstance(x, str)
     ]
+    raw_new_goals = [
+        str(x) for x in (parsed.get("new_user_goals") or []) if isinstance(x, str)
+    ]
+    new_user_goals = _dedupe_new_goals(watch.goal_items, raw_new_goals)
     next_prompt = str(parsed.get("next_prompt") or "").strip()
 
     judgement = WatchJudgement(
@@ -368,11 +411,25 @@ def evaluate_watch_step(
         reason=reason,
         completed_items=completed_items,
         remaining_items=remaining_items,
+        new_user_goals=new_user_goals,
         next_prompt=next_prompt or None,
         model_used=judge_model,
         judged_at=now,
     )
     updated_goals = _sync_goal_items(watch.goal_items, completed_items)
+
+    if decision == "DONE" and new_user_goals:
+        return SupervisorAction(
+            kind="needs_attention",
+            reason=(
+                f"原定目标已完成，但检测到对话中新增了 {len(new_user_goals)} 项用户目标，"
+                "请确认是否采纳并继续托管"
+            ),
+            judgement=judgement,
+            goal_items=updated_goals,
+            turn_hash_seen=snapshot.last_turn_hash,
+            suggested_new_goals=new_user_goals,
+        )
 
     if decision == "DONE":
         return SupervisorAction(
@@ -398,6 +455,7 @@ def evaluate_watch_step(
             goal_items=updated_goals,
             turn_hash_seen=snapshot.last_turn_hash,
             no_progress_increment=(not diff_stat and not completed_items),
+            suggested_new_goals=new_user_goals or None,
         )
 
     return SupervisorAction(
@@ -408,4 +466,5 @@ def evaluate_watch_step(
         judgement=judgement,
         goal_items=updated_goals,
         turn_hash_seen=snapshot.last_turn_hash,
+        suggested_new_goals=new_user_goals or None,
     )

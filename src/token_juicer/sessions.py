@@ -131,7 +131,7 @@ def _query_codex_app_server(
                 "id": 1,
                 "method": "initialize",
                 "params": {
-                    "clientInfo": {"name": "token-juicer", "version": "0.2.0"},
+                    "clientInfo": {"name": "token-juicer", "version": "0.2.1"},
                     "capabilities": {},
                 },
             }
@@ -421,7 +421,11 @@ def extract_antigravity_transcript_context(
         except json.JSONDecodeError:
             continue
         role = str(obj.get("role") or obj.get("author") or "").lower()
-        content = str(obj.get("content") or obj.get("text") or "").strip()
+        obj_type = str(obj.get("type") or "").upper()
+        raw_content = obj.get("content")
+        if raw_content is None:
+            raw_content = obj.get("text")
+        content = str(raw_content or "").strip()
         if not content:
             continue
         m = req_re.search(content)
@@ -429,7 +433,7 @@ def extract_antigravity_transcript_context(
             req = " ".join(m.group(1).split())
             if req:
                 turns.append(f"用户: {req[:600]}")
-        elif role in ("assistant", "model"):
+        elif obj_type == "PLANNER_RESPONSE" or role in ("assistant", "model"):
             cleaned = " ".join(content.split())
             if cleaned and not cleaned.startswith("{"):
                 turns.append(f"助手: {cleaned[:800]}")

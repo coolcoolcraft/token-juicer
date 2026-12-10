@@ -90,7 +90,7 @@ def probe_codex_rpc(now: datetime, timeout: int = 8) -> Optional[ProbeReading]:
                 "id": 1,
                 "method": "initialize",
                 "params": {
-                    "clientInfo": {"name": "token-juicer", "version": "0.2.0"},
+                    "clientInfo": {"name": "token-juicer", "version": "0.2.1"},
                     "capabilities": {},
                 },
             }
