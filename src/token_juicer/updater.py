@@ -401,6 +401,34 @@ def _cleanup_stale_update_dirs(max_age_seconds: float = 3600.0) -> None:
         pass
 
 
+def _clean_pyinstaller_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """Return an env dict that prevents a restarted PyInstaller onefile app from reusing old _MEI dirs."""
+    env = dict(os.environ if base_env is None else base_env)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    for key in (
+        "_MEIPASS2",
+        "_PYI_APPLICATION_HOME_DIR",
+        "_PYI_ARCHIVE_FILE",
+        "_PYI_PARENT_PROCESS_LEVEL",
+        "_PYI_SPLASH_IPC",
+    ):
+        env.pop(key, None)
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        norm_mei = os.path.normcase(os.path.normpath(str(meipass)))
+        for path_key in ("PATH", "Path"):
+            raw_path = env.get(path_key)
+            if not raw_path:
+                continue
+            kept = [
+                p
+                for p in raw_path.split(os.pathsep)
+                if p and os.path.normcase(os.path.normpath(p)) != norm_mei
+            ]
+            env[path_key] = os.pathsep.join(kept)
+    return env
+
+
 def _spawn_windows_swap_helper(tmp_dir: Path, source_dir: Path, install_dir: Path) -> Path:
     script_path = tmp_dir / "apply_update.ps1"
     home_dir = _juicer_home_dir()
@@ -462,31 +490,86 @@ try {{
 
     Get-ChildItem -Path $InstallDir -Filter '*.exe' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
     $TrayExe = Join-Path $InstallDir 'TokenJuicer.exe'
+    $restartedOk = $false
     if (Test-Path $TrayExe) {{
-        Write-Log "Launching updated $TrayExe"
-        Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir
-        Start-Sleep -Milliseconds 2000
+        # Force PyInstaller onefile bootloader to unpack into a fresh _MEI dir
+        # instead of inheriting the exiting parent's _MEIPASS2 / _PYI_* environment.
+        $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+        foreach ($pyiVar in @('_MEIPASS2', '_PYI_APPLICATION_HOME_DIR', '_PYI_ARCHIVE_FILE', '_PYI_PARENT_PROCESS_LEVEL', '_PYI_SPLASH_IPC')) {{
+            Remove-Item -Path "Env:$pyiVar" -ErrorAction SilentlyContinue
+        }}
+
+        Write-Log "Launching updated $TrayExe (PYINSTALLER_RESET_ENVIRONMENT=1)"
+        $launchedProc = Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir -PassThru
+
+        $serviceReady = $false
+        $procExited = $false
+        $procExitCode = $null
+        for ($w = 0; $w -lt 30; $w++) {{
+            Start-Sleep -Milliseconds 500
+            if ($launchedProc) {{
+                try {{
+                    $launchedProc.Refresh()
+                    if ($launchedProc.HasExited) {{
+                        $procExited = $true
+                        $procExitCode = $launchedProc.ExitCode
+                        break
+                    }}
+                }} catch {{}}
+            }}
+            try {{
+                $req = [System.Net.HttpWebRequest]::Create('http://127.0.0.1:8765/api/watches')
+                $req.Method = 'GET'
+                $req.Timeout = 2000
+                $req.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
+                $resp = $req.GetResponse()
+                $code = [int]$resp.StatusCode
+                $resp.Close()
+                if ($code -eq 200) {{
+                    $serviceReady = $true
+                    break
+                }}
+            }} catch {{}}
+        }}
+
+        $runningProcs = @(Get-Process -Name 'TokenJuicer' -ErrorAction SilentlyContinue)
+        if ($serviceReady -and ($runningProcs.Count -gt 0)) {{
+            $restartedOk = $true
+            Write-Log "Updated TokenJuicer.exe is running ($($runningProcs.Count) process(es)) and 127.0.0.1:8765 is ready"
+        }} elseif ($procExited -and ($runningProcs.Count -eq 0)) {{
+            Write-Log "ERROR: 更新已安装，自动重启失败（TokenJuicer.exe 提前退出，exit=$procExitCode，8765 未就绪），请手动启动 $TrayExe"
+        }} elseif ($runningProcs.Count -eq 0) {{
+            Write-Log "ERROR: 更新已安装，自动重启失败（未检测到 TokenJuicer 进程且 8765 未就绪），请手动启动 $TrayExe"
+        }} else {{
+            Write-Log "ERROR: 更新已安装，自动重启失败（127.0.0.1:8765 服务在 15s 内未就绪），请手动启动 $TrayExe"
+        }}
 
         # Pin tray icon in Windows 11 NotifyIconSettings (best-effort)
-        try {{
-            $regRoot = 'HKCU:\\Control Panel\\NotifyIconSettings'
-            if (Test-Path $regRoot) {{
-                Get-ChildItem -Path $regRoot -ErrorAction SilentlyContinue | ForEach-Object {{
-                    $exeVal = (Get-ItemProperty -Path $_.PSPath -Name 'ExecutablePath' -ErrorAction SilentlyContinue).ExecutablePath
-                    if ($exeVal -and ($exeVal -like '*TokenJuicer.exe')) {{
-                        Set-ItemProperty -Path $_.PSPath -Name 'IsPromoted' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+        if ($restartedOk) {{
+            try {{
+                $regRoot = 'HKCU:\\Control Panel\\NotifyIconSettings'
+                if (Test-Path $regRoot) {{
+                    Get-ChildItem -Path $regRoot -ErrorAction SilentlyContinue | ForEach-Object {{
+                        $exeVal = (Get-ItemProperty -Path $_.PSPath -Name 'ExecutablePath' -ErrorAction SilentlyContinue).ExecutablePath
+                        if ($exeVal -and ($exeVal -like '*TokenJuicer.exe')) {{
+                            Set-ItemProperty -Path $_.PSPath -Name 'IsPromoted' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+                        }}
                     }}
+                    Write-Log "Updated NotifyIconSettings IsPromoted=1 for TokenJuicer.exe"
                 }}
-                Write-Log "Updated NotifyIconSettings IsPromoted=1 for TokenJuicer.exe"
+            }} catch {{
+                Write-Log "NotifyIconSettings promotion skipped: $($_.Exception.Message)"
             }}
-        }} catch {{
-            Write-Log "NotifyIconSettings promotion skipped: $($_.Exception.Message)"
         }}
     }} else {{
-        Write-Log "WARNING: $TrayExe not found after copy"
+        Write-Log "ERROR: 更新已安装，自动重启失败（替换后未找到 $TrayExe）"
     }}
 
-    Write-Log "Self-update completed successfully"
+    if ($restartedOk) {{
+        Write-Log "Self-update completed successfully"
+    }} else {{
+        exit 1
+    }}
 }} catch {{
     Write-Log "ERROR: $($_.Exception.Message)"
     exit 1
@@ -514,6 +597,7 @@ try {{
         "-File",
         str(script_path),
     ]
+    child_env = _clean_pyinstaller_env()
     with update_log.open("a", encoding="utf-8", errors="replace") as log_fh:
         log_fh.write(f"\n--- spawning {script_path} ---\n")
         log_fh.flush()
@@ -523,6 +607,7 @@ try {{
             stdout=log_fh,
             stderr=subprocess.STDOUT,
             creationflags=creationflags,
+            env=child_env,
             close_fds=True,
         )
 

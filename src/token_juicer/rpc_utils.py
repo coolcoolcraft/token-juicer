@@ -133,7 +133,7 @@ def codex_app_server_rpc(
     method: str,
     params: Optional[dict[str, Any]] = None,
     timeout: int = 8,
-    client_version: str = "0.2.6",
+    client_version: str = "0.2.7",
 ) -> Optional[dict[str, Any]]:
     """Run JSON-RPC initialize -> initialized -> <method> against `codex app-server`.
 
