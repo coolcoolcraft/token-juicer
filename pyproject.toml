@@ -1,6 +1,6 @@
 [project]
 name = "token-juicer"
-version = "0.2.4"
+version = "0.2.5"
 description = "TokenJuicer: Dual-subscription (ChatGPT Plus & Google AI Pro) 5h/daily/7d quota scheduler, Git Worktree sandbox, and Harvest Dashboard."
 readme = "README.md"
 requires-python = ">=3.12"

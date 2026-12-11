@@ -713,9 +713,17 @@ static NSDictionary * _Nullable TJPostAntigravityLocalRPC(
 }
 
 static NSArray<TJPoolQuota *> * _Nullable TJParseLocalQuotaSummary(NSDictionary *root) {
-    NSArray *groups = [root[@"groups"] isKindOfClass:[NSArray class]] ? root[@"groups"] : nil;
-    if (!groups && [root[@"quotaGroups"] isKindOfClass:[NSArray class]]) groups = root[@"quotaGroups"];
-    if (!groups && [root[@"quota_groups"] isKindOfClass:[NSArray class]]) groups = root[@"quota_groups"];
+    NSDictionary *inner = root;
+    for (NSString *wrapKey in @[@"response", @"result", @"summary"]) {
+        if ([root[wrapKey] isKindOfClass:[NSDictionary class]]) {
+            inner = root[wrapKey];
+            break;
+        }
+    }
+    NSArray *groups = [inner[@"groups"] isKindOfClass:[NSArray class]] ? inner[@"groups"] : nil;
+    if (!groups && [inner[@"quotaGroups"] isKindOfClass:[NSArray class]]) groups = inner[@"quotaGroups"];
+    if (!groups && [inner[@"quota_groups"] isKindOfClass:[NSArray class]]) groups = inner[@"quota_groups"];
+    if (!groups && [root[@"groups"] isKindOfClass:[NSArray class]]) groups = root[@"groups"];
     if (!groups || groups.count == 0) return nil;
 
     NSMutableDictionary<NSString *, TJPoolQuota *> *byId = [NSMutableDictionary dictionary];

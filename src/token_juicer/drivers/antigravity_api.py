@@ -56,7 +56,9 @@ class AntigravityAPIDriver(BaseDriver):
         base, _ = self._endpoint_and_headers()
         if base:
             return True, "已就绪 (Antigravity Local API)"
-        return False, "未检测到 agy CLI 或 Antigravity Local API"
+        if sidecar_alive():
+            return True, "已就绪 (Antigravity Sidecar 续跑桥)"
+        return False, "执行通道未就绪（不影响水位探针；如需自动续跑请启用续跑桥或安装 agy CLI）"
 
     def _execute_cli(
         self,

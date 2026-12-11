@@ -450,11 +450,20 @@ def parse_retrieve_quota_summary(
     data: dict[str, Any], now: datetime
 ) -> list[ProbeReading]:
     """Parse `RetrieveUserQuotaSummary` response into Gemini & Claude/GPT ProbeReadings."""
+    inner = data
+    for wrapper_key in ("response", "result", "summary"):
+        wrapped = data.get(wrapper_key)
+        if isinstance(wrapped, dict):
+            inner = wrapped
+            break
+
     groups = (
-        data.get("groups")
+        inner.get("groups")
+        or inner.get("quotaGroups")
+        or inner.get("quota_groups")
+        or data.get("groups")
         or data.get("quotaGroups")
         or data.get("quota_groups")
-        or (data.get("summary") or {}).get("groups")
         or []
     )
     if not isinstance(groups, list) or not groups:

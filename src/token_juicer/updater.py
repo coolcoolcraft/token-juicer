@@ -374,69 +374,170 @@ def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _spawn_windows_swap_helper(tmp_dir: Path, source_dir: Path, install_dir: Path) -> None:
+def _juicer_home_dir() -> Path:
+    env_home = (os.environ.get("TOKEN_JUICER_HOME") or "").strip()
+    base = Path(env_home).expanduser() if env_home else (Path.home() / ".token_juicer")
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return base
+
+
+def _cleanup_stale_update_dirs(max_age_seconds: float = 3600.0) -> None:
+    """Remove leftover `token-juicer-update-*` temp folders from prior interrupted updates."""
+    tmp_root = Path(tempfile.gettempdir())
+    cutoff = time.time() - max_age_seconds
+    try:
+        for entry in tmp_root.iterdir():
+            if not entry.is_dir() or not entry.name.startswith("token-juicer-update-"):
+                continue
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    shutil.rmtree(entry, ignore_errors=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _spawn_windows_swap_helper(tmp_dir: Path, source_dir: Path, install_dir: Path) -> Path:
     script_path = tmp_dir / "apply_update.ps1"
+    home_dir = _juicer_home_dir()
+    update_log = home_dir / "update.log"
+    tray_log = home_dir / "tray.log"
     script = f"""$ErrorActionPreference = 'Stop'
 $SourceDir = {_ps_quote(str(source_dir))}
 $InstallDir = {_ps_quote(str(install_dir))}
 $TmpDir = {_ps_quote(str(tmp_dir))}
+$UpdateLog = {_ps_quote(str(update_log))}
+$TrayLog = {_ps_quote(str(tray_log))}
 
-Start-Sleep -Milliseconds 1200
-
-foreach ($procName in @('TokenJuicer', 'juicer')) {{
-    Get-Process -Name $procName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+function Write-Log([string]$msg) {{
+    $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [updater] $msg"
+    try {{ Add-Content -Path $UpdateLog -Value $line -Encoding UTF8 }} catch {{}}
+    try {{ Add-Content -Path $TrayLog -Value $line -Encoding UTF8 }} catch {{}}
 }}
 
-for ($i = 0; $i -lt 10; $i++) {{
-    $alive = Get-Process -Name 'TokenJuicer' -ErrorAction SilentlyContinue
-    if (-not $alive) {{ break }}
-    Start-Sleep -Milliseconds 350
-}}
+try {{
+    Write-Log "Starting Windows self-update -> $InstallDir"
+    Start-Sleep -Milliseconds 1200
 
-if (-not (Test-Path $InstallDir)) {{
-    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-}}
-
-$copied = $false
-for ($attempt = 1; $attempt -le 6; $attempt++) {{
-    try {{
-        Copy-Item -Path (Join-Path $SourceDir '*') -Destination $InstallDir -Recurse -Force
-        $copied = $true
-        break
-    }} catch {{
-        Start-Sleep -Milliseconds 600
+    foreach ($procName in @('TokenJuicer', 'juicer')) {{
+        $procs = Get-Process -Name $procName -ErrorAction SilentlyContinue
+        if ($procs) {{
+            Write-Log "Stopping running $procName ($($procs.Count) process(es))"
+            $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+        }}
     }}
-}}
 
-if ($copied) {{
+    for ($i = 0; $i -lt 15; $i++) {{
+        $alive = Get-Process -Name 'TokenJuicer' -ErrorAction SilentlyContinue
+        if (-not $alive) {{ break }}
+        Start-Sleep -Milliseconds 350
+    }}
+
+    if (-not (Test-Path $InstallDir)) {{
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    }}
+
+    $copied = $false
+    $lastErr = ''
+    for ($attempt = 1; $attempt -le 8; $attempt++) {{
+        try {{
+            Copy-Item -Path (Join-Path $SourceDir '*') -Destination $InstallDir -Recurse -Force
+            $copied = $true
+            Write-Log "Copied updated files on attempt $attempt"
+            break
+        }} catch {{
+            $lastErr = $_.Exception.Message
+            Write-Log "Copy attempt $attempt failed: $lastErr"
+            Start-Sleep -Milliseconds 700
+        }}
+    }}
+
+    if (-not $copied) {{
+        throw "Failed to overwrite $InstallDir after retries: $lastErr"
+    }}
+
     Get-ChildItem -Path $InstallDir -Filter '*.exe' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
     $TrayExe = Join-Path $InstallDir 'TokenJuicer.exe'
     if (Test-Path $TrayExe) {{
+        Write-Log "Launching updated $TrayExe"
         Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir
-    }}
-}}
+        Start-Sleep -Milliseconds 2000
 
-Start-Sleep -Milliseconds 400
-Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        # Pin tray icon in Windows 11 NotifyIconSettings (best-effort)
+        try {{
+            $regRoot = 'HKCU:\\Control Panel\\NotifyIconSettings'
+            if (Test-Path $regRoot) {{
+                Get-ChildItem -Path $regRoot -ErrorAction SilentlyContinue | ForEach-Object {{
+                    $exeVal = (Get-ItemProperty -Path $_.PSPath -Name 'ExecutablePath' -ErrorAction SilentlyContinue).ExecutablePath
+                    if ($exeVal -and ($exeVal -like '*TokenJuicer.exe')) {{
+                        Set-ItemProperty -Path $_.PSPath -Name 'IsPromoted' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+                    }}
+                }}
+                Write-Log "Updated NotifyIconSettings IsPromoted=1 for TokenJuicer.exe"
+            }}
+        }} catch {{
+            Write-Log "NotifyIconSettings promotion skipped: $($_.Exception.Message)"
+        }}
+    }} else {{
+        Write-Log "WARNING: $TrayExe not found after copy"
+    }}
+
+    Write-Log "Self-update completed successfully"
+}} catch {{
+    Write-Log "ERROR: $($_.Exception.Message)"
+    exit 1
+}} finally {{
+    Start-Sleep -Milliseconds 400
+    Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+}}
 """
     script_path.write_text(script, encoding="utf-8")
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-            str(script_path),
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=creationflags,
+
+    # Never combine CREATE_NO_WINDOW with DETACHED_PROCESS on Windows (mutually exclusive in Win32 CreateProcess)
+    creationflags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     )
+    ps_exe = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    cmd = [
+        ps_exe,
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+        str(script_path),
+    ]
+    with update_log.open("a", encoding="utf-8", errors="replace") as log_fh:
+        log_fh.write(f"\n--- spawning {script_path} ---\n")
+        log_fh.flush()
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+            close_fds=True,
+        )
+
+    time.sleep(0.35)
+    rc = proc.poll()
+    if rc is not None and rc != 0:
+        tail = ""
+        try:
+            tail = update_log.read_text(encoding="utf-8", errors="replace").strip()[-300:]
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"更新脚本启动失败 (exit={rc})，请查看日志 {update_log}" + (f"：{tail}" if tail else "")
+        )
+    return update_log
 
 
 def apply_update(
@@ -449,6 +550,7 @@ def apply_update(
 
     Caller MUST obtain explicit user confirmation before invoking this function.
     """
+    _cleanup_stale_update_dirs()
     asset_name = asset_name_for_platform()
     if not asset_name:
         return {
@@ -530,15 +632,16 @@ def apply_update(
             if not (source_dir / "TokenJuicer.exe").is_file():
                 raise ValueError("解压结果缺少 TokenJuicer.exe，已中止替换")
             install_dir = _resolve_windows_install_dir()
-            _spawn_windows_swap_helper(tmp_dir, source_dir, install_dir)
+            log_path = _spawn_windows_swap_helper(tmp_dir, source_dir, install_dir)
             keep_tmp = True
             return {
                 "ok": True,
                 "target_tag": target_tag,
                 "target_version": target_tag.lstrip("vV"),
                 "install_path": str(install_dir),
+                "log_path": str(log_path),
                 "verified_sha256": bool(expected_sha),
-                "message": f"已完成下载与校验，正在替换 {install_dir} 并重启 TokenJuicer...",
+                "message": f"已完成下载与校验，正在替换 {install_dir} 并重启 TokenJuicer（日志：{log_path}）...",
                 "error": None,
             }
 

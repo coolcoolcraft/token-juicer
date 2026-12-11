@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import time
 from typing import TYPE_CHECKING, Optional
@@ -34,6 +35,72 @@ _RATE_LIMIT_MARKERS = (
     "too many requests",
     "limit reached",
 )
+
+_FALLBACK_ANTIGRAVITY_MODELS: list[dict[str, str]] = [
+    {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
+    {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
+    {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)"},
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+    {"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6"},
+]
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_GLUED_MODEL_RE = re.compile(r"^([a-z0-9][a-z0-9._-]*)([A-Z].*)$")
+
+
+def parse_agy_models_output(raw: str) -> list[dict[str, str]]:
+    """Parse `agy models` output across legacy TSV, multi-space, glued (agy 1.5.18+), and JSON formats."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw or "").strip()
+    if not cleaned:
+        return []
+
+    if cleaned.startswith(("{", "[")):
+        try:
+            parsed = json.loads(cleaned)
+            rows = parsed if isinstance(parsed, list) else (parsed.get("models") or parsed.get("data") or [])
+            out: list[dict[str, str]] = []
+            for row in rows:
+                if isinstance(row, dict):
+                    mid = str(row.get("id") or row.get("model") or row.get("name") or "").strip()
+                    lbl = str(row.get("label") or row.get("displayName") or row.get("display_name") or mid).strip()
+                    if mid:
+                        out.append({"id": mid, "label": lbl or mid})
+                elif isinstance(row, str) and row.strip():
+                    out.append({"id": row.strip(), "label": row.strip()})
+            if out:
+                return out
+        except ValueError:
+            pass
+
+    items: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("-", "=", "#")):
+            continue
+        low = line.lower()
+        if low.startswith(("model", "available", "id ", "id\t")):
+            continue
+
+        mid, lbl = "", ""
+        if "\t" in line:
+            parts = [p.strip() for p in line.split("\t") if p.strip()]
+            if len(parts) >= 2:
+                mid, lbl = parts[0], parts[1]
+        elif re.search(r"\s{2,}", line):
+            parts = re.split(r"\s{2,}", line, maxsplit=1)
+            mid, lbl = parts[0].strip(), parts[1].strip()
+        else:
+            m = _GLUED_MODEL_RE.match(line)
+            if m:
+                mid, lbl = m.group(1).strip(), m.group(2).strip()
+            elif re.fullmatch(r"[a-z0-9][a-z0-9._-]+", line):
+                mid, lbl = line, line
+
+        if mid and mid not in seen:
+            seen.add(mid)
+            items.append({"id": mid, "label": lbl or mid})
+    return items
 
 
 def parse_antigravity_metadata_state(meta: Optional[dict]) -> SessionRunState:
@@ -272,7 +339,7 @@ class AntigravityProvider(ProviderPlugin):
     def list_available_models(self) -> list[dict[str, str]]:
         binary = find_agy_binary()
         if not binary:
-            return []
+            return list(_FALLBACK_ANTIGRAVITY_MODELS)
         try:
             proc = run_subprocess(
                 [binary, "models"],
@@ -282,15 +349,11 @@ class AntigravityProvider(ProviderPlugin):
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
-            return []
+            return list(_FALLBACK_ANTIGRAVITY_MODELS)
         if proc.returncode != 0:
-            return []
-        items: list[dict[str, str]] = []
-        for line in proc.stdout.splitlines():
-            parts = line.strip().split("\t")
-            if len(parts) >= 2 and parts[0].strip():
-                items.append({"id": parts[0].strip(), "label": parts[1].strip()})
-        return items
+            return list(_FALLBACK_ANTIGRAVITY_MODELS)
+        items = parse_agy_models_output(proc.stdout)
+        return items if items else list(_FALLBACK_ANTIGRAVITY_MODELS)
 
     def doctor_checks(self) -> list[tuple[str, Optional[str], str, bool]]:
         import sys

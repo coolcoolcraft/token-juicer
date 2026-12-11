@@ -526,13 +526,15 @@
       const codexPool = pools.find(p => p.pool_id === "codex_5h");
       const agyPool = pools.find(p => p.pool_id === "antigravity_gemini");
 
-      if (codexPool && !codexPool.driver_available) {
+      const codexProbed = codexPool && codexPool.probe_source !== "local";
+      const agyProbed = agyPool && agyPool.probe_source !== "local";
+      if (codexPool && !codexPool.driver_available && !codexProbed) {
         issues.push(`<span class="badge warn">Codex 未检测到</span> 请确认已安装并登录 ChatGPT / Codex 桌面端 <button type="button" class="btn-sm" onclick="openBinarySettings('codex')">手动指定路径</button>`);
       }
-      if (agyPool && !agyPool.driver_available) {
-        issues.push(`<span class="badge warn">Antigravity 未检测到</span> <button type="button" class="btn-sm" onclick="openBinarySettings('agy')">手动指定路径</button>`);
+      if (agyPool && !agyPool.driver_available && !agyProbed) {
+        issues.push(`<span class="badge warn">Antigravity 未检测到</span> 请打开 Antigravity 桌面端，或 <button type="button" class="btn-sm" onclick="openBinarySettings('agy')">手动指定 agy 路径</button>`);
       }
-      if (agyPool && agyPool.driver_available && !sidecarInfo.alive) {
+      if (agyPool && (agyPool.driver_available || agyProbed) && !sidecarInfo.alive) {
         if (!sidecarInfo.installed) {
           issues.push(
             `<span class="badge warn">Antigravity 续跑桥未安装</span>` +
@@ -657,8 +659,8 @@
                 <div class="tank-title">${esc(p.display_name)}</div>
                 <div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap">
                   <span class="badge ${badgeClass(p.decision)}">${esc(decCn)}</span>
-                  <span class="badge ${p.driver_available ? 'ok' : 'warn'}">${p.driver_available ? '通道已就绪' : '未连接客户端'}</span>
-                  ${isLocalEst ? '<span class="badge warn" title="未获取到原生额度探针读数，当前百分比为本地 SQLite 估算值">⚠️ 本地估算（非真实水位）</span>' : ''}
+                  <span class="badge ${p.driver_available ? 'ok' : 'warn'}" title="${esc(p.driver_status)}">${p.driver_available ? '执行通道已就绪' : (isLocalEst ? '未连接客户端' : '执行通道未就绪')}</span>
+                  ${isLocalEst ? '<span class="badge warn" title="未获取到原生额度探针读数，当前百分比为本地 SQLite 估算值">⚠️ 本地估算（非真实水位）</span>' : '<span class="badge probe" title="已通过原生探针获取真实水位">实时水位</span>'}
                   ${p.clamped_by_weekly ? '<span class="badge stop">🔒 周额度耗尽</span>' : ''}
                 </div>
               </div>
