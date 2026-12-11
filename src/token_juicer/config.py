@@ -42,6 +42,10 @@ class JuicerConfig(BaseModel):
     codex_bin: str | None = None
     agy_bin: str | None = None
     visible_pools: list[str] = Field(default_factory=list)
+    codex_monthly_fee_usd: float | None = None
+    codex_billing_day: int | None = None
+    antigravity_monthly_fee_usd: float | None = None
+    antigravity_billing_day: int | None = None
 
     @property
     def db_path(self) -> Path:
@@ -163,3 +167,14 @@ class JuicerConfig(BaseModel):
         stored = [] if eff == all_ids else eff
         self.visible_pools = stored
         return self._write_toml_updates({"visible_pools": stored})
+
+    def save_billing_settings(self) -> Path:
+        """Persist optional subscription fee & billing renewal day settings."""
+        return self._write_toml_updates(
+            {
+                "codex_monthly_fee_usd": self.codex_monthly_fee_usd,
+                "codex_billing_day": self.codex_billing_day,
+                "antigravity_monthly_fee_usd": self.antigravity_monthly_fee_usd,
+                "antigravity_billing_day": self.antigravity_billing_day,
+            }
+        )

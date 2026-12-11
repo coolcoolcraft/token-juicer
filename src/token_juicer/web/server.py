@@ -115,6 +115,13 @@ class UpdateDisplaySettingsRequest(BaseModel):
     visible_pools: list[str]
 
 
+class UpdateBillingSettingsRequest(BaseModel):
+    codex_monthly_fee_usd: Optional[float] = None
+    codex_billing_day: Optional[int] = None
+    antigravity_monthly_fee_usd: Optional[float] = None
+    antigravity_billing_day: Optional[int] = None
+
+
 class InstallSidecarRequest(BaseModel):
     ssh_host: Optional[str] = None
 
@@ -165,7 +172,7 @@ def create_app(
             if worker is not None:
                 worker.join(timeout=2.0)
 
-    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.8", lifespan=_lifespan)
+    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.9", lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -489,6 +496,50 @@ def create_app(
         engine.config.visible_pools = cleaned
         engine.config.save_display_settings()
         return _display_settings_payload()
+
+    def _billing_settings_payload() -> dict:
+        return {
+            "codex_monthly_fee_usd": engine.config.codex_monthly_fee_usd,
+            "codex_billing_day": engine.config.codex_billing_day,
+            "antigravity_monthly_fee_usd": engine.config.antigravity_monthly_fee_usd,
+            "antigravity_billing_day": engine.config.antigravity_billing_day,
+        }
+
+    @app.get("/api/settings/billing")
+    def get_billing_settings() -> dict:
+        return _billing_settings_payload()
+
+    @app.patch("/api/settings/billing")
+    def update_billing_settings(req: UpdateBillingSettingsRequest) -> dict:
+        for attr, val in (
+            ("codex_monthly_fee_usd", req.codex_monthly_fee_usd),
+            ("antigravity_monthly_fee_usd", req.antigravity_monthly_fee_usd),
+        ):
+            if val is None or val == 0:
+                setattr(engine.config, attr, None)
+            elif val < 0:
+                raise HTTPException(status_code=400, detail="月费不能为负数")
+            else:
+                setattr(engine.config, attr, round(float(val), 2))
+        for attr, val in (
+            ("codex_billing_day", req.codex_billing_day),
+            ("antigravity_billing_day", req.antigravity_billing_day),
+        ):
+            if val is None or val == 0:
+                setattr(engine.config, attr, None)
+            else:
+                day = int(val)
+                if not (1 <= day <= 31):
+                    raise HTTPException(status_code=400, detail="每月续费日必须在 1 到 31 之间")
+                setattr(engine.config, attr, day)
+        engine.config.save_billing_settings()
+        return _billing_settings_payload()
+
+    @app.get("/api/usage")
+    def get_usage(sync: bool = True) -> dict:
+        from token_juicer.usage import build_usage_report
+
+        return build_usage_report(engine.db, engine.config, sync_logs=sync)
 
     @app.get("/api/watches")
     def list_watches() -> dict:

@@ -537,11 +537,11 @@ try {{
             $restartedOk = $true
             Write-Log "Updated TokenJuicer.exe is running ($($runningProcs.Count) process(es)) and 127.0.0.1:8765 is ready"
         }} elseif ($procExited -and ($runningProcs.Count -eq 0)) {{
-            Write-Log "ERROR: 更新已安装，自动重启失败（TokenJuicer.exe 提前退出，exit=$procExitCode，8765 未就绪），请手动启动 $TrayExe"
+            Write-Log "ERROR: Update installed but auto-restart failed (TokenJuicer.exe exited early, exit=$procExitCode, port 8765 not ready). Please launch $TrayExe manually."
         }} elseif ($runningProcs.Count -eq 0) {{
-            Write-Log "ERROR: 更新已安装，自动重启失败（未检测到 TokenJuicer 进程且 8765 未就绪），请手动启动 $TrayExe"
+            Write-Log "ERROR: Update installed but auto-restart failed (TokenJuicer process not detected and port 8765 not ready). Please launch $TrayExe manually."
         }} else {{
-            Write-Log "ERROR: 更新已安装，自动重启失败（127.0.0.1:8765 服务在 15s 内未就绪），请手动启动 $TrayExe"
+            Write-Log "ERROR: Update installed but auto-restart failed (127.0.0.1:8765 not ready within 15s). Please launch $TrayExe manually."
         }}
 
         # Pin tray icon in Windows 11 NotifyIconSettings (best-effort)
@@ -562,7 +562,7 @@ try {{
             }}
         }}
     }} else {{
-        Write-Log "ERROR: 更新已安装，自动重启失败（替换后未找到 $TrayExe）"
+        Write-Log "ERROR: Update installed but auto-restart failed ($TrayExe not found after copy)."
     }}
 
     if ($restartedOk) {{
@@ -578,7 +578,10 @@ try {{
     Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }}
 """
-    script_path.write_text(script, encoding="utf-8")
+    # Windows PowerShell 5.1 decodes BOM-less .ps1 files using the system ANSI code page (e.g. GBK),
+    # which corrupts UTF-8 characters (including non-ASCII user paths) and breaks string quotes.
+    # Always write UTF-8 with BOM (utf-8-sig) AND keep script messages ASCII-only.
+    script_path.write_text(script, encoding="utf-8-sig")
 
     # Never combine CREATE_NO_WINDOW with DETACHED_PROCESS on Windows (mutually exclusive in Win32 CreateProcess)
     creationflags = (
@@ -617,6 +620,11 @@ try {{
         tail = ""
         try:
             tail = update_log.read_text(encoding="utf-8", errors="replace").strip()[-300:]
+        except OSError:
+            pass
+        try:
+            with tray_log.open("a", encoding="utf-8", errors="replace") as tfh:
+                tfh.write(f"[updater] PowerShell exited early (exit={rc}): {tail}\n")
         except OSError:
             pass
         raise RuntimeError(

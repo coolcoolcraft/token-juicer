@@ -701,6 +701,16 @@ class _PoolCard:
         self.week_bar = _ProgressBar(frame, width=320, height=7)
         self.week_bar.canvas.pack(fill="x")
 
+        # Compact token usage & payback summary line (shown only when data exists)
+        self.usage_lbl = tk.Label(
+            frame,
+            text="",
+            bg=_BG_CARD,
+            fg=_FG_SECONDARY,
+            font=(font_family, 8),
+            anchor="w",
+        )
+
     def apply(self, data: dict[str, Any]) -> None:
         self.title_lbl.config(text=str(data.get("title") or ""))
         self.sub_lbl.config(text=str(data.get("subtitle") or ""))
@@ -742,6 +752,17 @@ class _PoolCard:
             (float(wk_pct) / 100.0) if wk_pct is not None else 0.0,
             _pct_color(float(wk_pct) if wk_pct is not None else None),
         )
+
+        usage_line = str(data.get("usage_line") or "").strip()
+        if usage_line:
+            self.usage_lbl.config(
+                text=usage_line,
+                fg=_COLOR_AMBER if "已回本" in usage_line else _FG_SECONDARY,
+            )
+            if not self.usage_lbl.winfo_ismapped():
+                self.usage_lbl.pack(fill="x", pady=(6, 0))
+        elif self.usage_lbl.winfo_ismapped():
+            self.usage_lbl.pack_forget()
 
 
 class TrayPopover:

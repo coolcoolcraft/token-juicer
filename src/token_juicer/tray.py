@@ -17,6 +17,38 @@ from token_juicer.config import JuicerConfig
 from token_juicer.engine import JuicerEngine
 from token_juicer.models import PoolId, WatchStatus
 from token_juicer.platform import PlatformAdapter, get_platform
+from token_juicer.usage import (
+    build_usage_report,
+    format_compact_tokens,
+    format_compact_usd,
+)
+
+
+def _format_tray_usage_line(
+    pool_usage: Optional[dict[str, Any]],
+    provider_usage: Optional[dict[str, Any]],
+) -> str:
+    if not pool_usage:
+        return ""
+    w5 = pool_usage.get("window_5h") or {}
+    w7 = pool_usage.get("window_7d") or {}
+    t5 = int(w5.get("total_tokens") or 0)
+    t7 = int(w7.get("total_tokens") or 0)
+    parts: list[str] = []
+    if t5 > 0:
+        parts.append(
+            f"5h {format_compact_tokens(t5)} ({format_compact_usd(float(w5.get('estimated_usd') or 0.0))})"
+        )
+    if t7 > 0:
+        parts.append(
+            f"7d {format_compact_tokens(t7)} ({format_compact_usd(float(w7.get('estimated_usd') or 0.0))})"
+        )
+    if provider_usage and provider_usage.get("payback_ratio") is not None:
+        if provider_usage.get("is_paid_back"):
+            parts.append(f"已回本 {float(provider_usage['payback_ratio']):.1f}×")
+        else:
+            parts.append(f"回本 {float(provider_usage.get('payback_pct') or 0.0):.0f}%")
+    return " · ".join(parts)
 
 
 def _configure_tray_logger(home_dir: Path) -> logging.Logger:
@@ -112,11 +144,26 @@ class TrayController:
         try:
             fresh_cfg = JuicerConfig.load(self.config.home_dir)
             self.config.visible_pools = fresh_cfg.visible_pools
+            self.config.codex_monthly_fee_usd = fresh_cfg.codex_monthly_fee_usd
+            self.config.codex_billing_day = fresh_cfg.codex_billing_day
+            self.config.antigravity_monthly_fee_usd = fresh_cfg.antigravity_monthly_fee_usd
+            self.config.antigravity_billing_day = fresh_cfg.antigravity_billing_day
         except Exception:
             pass
         visible_set = set(self.config.effective_visible_pools())
         evals = [ev for ev in self.engine.evaluate_all_pools() if ev.pool_id in visible_set]
         pools = {p.pool_id: p for p in self.engine.db.list_pools()}
+        usage_pools: dict[str, Any] = {}
+        usage_providers: dict[str, Any] = {}
+        try:
+            usage_report = build_usage_report(
+                self.engine.db, self.config, sync_logs=not self.dry_run
+            )
+            usage_pools = usage_report.get("pools") or {}
+            usage_providers = usage_report.get("providers") or {}
+        except Exception as exc:
+            self._logger.debug("build_usage_report skipped: %s", exc)
+
         lines: list[str] = []
         pool_cards: list[dict[str, Any]] = []
         pcts: list[float] = []
@@ -149,6 +196,13 @@ class TrayController:
             clamp = " [周钳位]" if ev.clamped_by_weekly else ""
             lines.append(f"{title}: 5h {eff_5h:.0f}%{wk_str}{est_tag}{clamp}")
 
+            p_usage = usage_pools.get(ev.pool_id.value)
+            prov_key = p_usage.get("provider") if isinstance(p_usage, dict) else None
+            usage_line = _format_tray_usage_line(
+                p_usage,
+                usage_providers.get(prov_key) if prov_key else None,
+            )
+
             pool_cards.append(
                 {
                     "pool_id": ev.pool_id.value,
@@ -163,6 +217,7 @@ class TrayController:
                     "week_pct": ev.weekly_remaining_pct,
                     "week_reset": _fmt_countdown(ev.seconds_to_weekly_reset, five_hour=False),
                     "clamped": ev.clamped_by_weekly,
+                    "usage_line": usage_line,
                 }
             )
 

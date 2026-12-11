@@ -556,7 +556,7 @@
         } @catch (NSException *ignored) {}
         NSDictionary *info = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         BOOL hasUpdate = [info isKindOfClass:[NSDictionary class]] && [info[@"has_update"] boolValue];
-        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.2.8") : @"0.2.8";
+        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.2.9") : @"0.2.9";
         NSString *latVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_version"] ?: curVer) : curVer;
         NSString *latTag = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_tag"] ?: [@"v" stringByAppendingString:latVer]) : [@"v" stringByAppendingString:latVer];
         NSString *relUrl = [info isKindOfClass:[NSDictionary class]] ? (info[@"release_url"] ?: @"") : @"";

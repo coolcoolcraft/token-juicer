@@ -149,6 +149,36 @@ class JuicerDB:
                 last_resumed_at TEXT,
                 ssh_host TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS token_usage_files (
+                file_path TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                mtime REAL NOT NULL,
+                size INTEGER NOT NULL,
+                byte_offset INTEGER NOT NULL DEFAULT 0,
+                last_model TEXT,
+                last_total_json TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS token_usage_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_path TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                pool_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                fresh_input_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                estimated_usd REAL NOT NULL DEFAULT 0.0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_usage_pool_ts ON token_usage_events(pool_id, ts);
+            CREATE INDEX IF NOT EXISTS idx_usage_provider_ts ON token_usage_events(provider, ts);
+            CREATE INDEX IF NOT EXISTS idx_usage_file ON token_usage_events(file_path);
             """
         )
         cols = {
@@ -775,5 +805,110 @@ class JuicerDB:
                 message=r["message"],
                 created_at=datetime.fromisoformat(r["created_at"]),
             )
+            for r in rows
+        ]
+
+    def get_usage_file_state(self, file_path: str) -> Optional[dict]:
+        row = self._conn.execute(
+            "SELECT * FROM token_usage_files WHERE file_path = ?", (file_path,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_usage_file_state(
+        self,
+        *,
+        file_path: str,
+        provider: str,
+        mtime: float,
+        size: int,
+        byte_offset: int,
+        last_model: Optional[str],
+        last_total_json: Optional[str],
+    ) -> None:
+        now_str = datetime.now().astimezone().isoformat()
+        self._conn.execute(
+            """
+            INSERT INTO token_usage_files (
+                file_path, provider, mtime, size, byte_offset, last_model, last_total_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(file_path) DO UPDATE SET
+                provider = excluded.provider,
+                mtime = excluded.mtime,
+                size = excluded.size,
+                byte_offset = excluded.byte_offset,
+                last_model = excluded.last_model,
+                last_total_json = excluded.last_total_json,
+                updated_at = excluded.updated_at
+            """,
+            (file_path, provider, mtime, size, byte_offset, last_model, last_total_json, now_str),
+        )
+        self._conn.commit()
+
+    def delete_usage_events_for_file(self, file_path: str) -> None:
+        self._conn.execute("DELETE FROM token_usage_events WHERE file_path = ?", (file_path,))
+        self._conn.commit()
+
+    def insert_usage_events(self, events: list[dict]) -> None:
+        if not events:
+            return
+        self._conn.executemany(
+            """
+            INSERT INTO token_usage_events (
+                file_path, provider, pool_id, model, ts,
+                fresh_input_tokens, cached_input_tokens, cache_write_tokens,
+                output_tokens, reasoning_tokens, estimated_usd
+            ) VALUES (
+                :file_path, :provider, :pool_id, :model, :ts,
+                :fresh_input_tokens, :cached_input_tokens, :cache_write_tokens,
+                :output_tokens, :reasoning_tokens, :estimated_usd
+            )
+            """,
+            events,
+        )
+        self._conn.commit()
+
+    def aggregate_usage_by_model(
+        self,
+        *,
+        start_utc: str,
+        end_utc: str,
+        pool_id: Optional[str] = None,
+        provider: Optional[str] = None,
+    ) -> list[dict]:
+        clauses = ["ts >= ?", "ts <= ?"]
+        params: list = [start_utc, end_utc]
+        if pool_id is not None:
+            clauses.append("pool_id = ?")
+            params.append(pool_id)
+        if provider is not None:
+            clauses.append("provider = ?")
+            params.append(provider)
+        where = " AND ".join(clauses)
+        rows = self._conn.execute(
+            f"""
+            SELECT
+                model,
+                SUM(fresh_input_tokens) AS fresh_input_tokens,
+                SUM(cached_input_tokens) AS cached_input_tokens,
+                SUM(cache_write_tokens) AS cache_write_tokens,
+                SUM(output_tokens) AS output_tokens,
+                SUM(reasoning_tokens) AS reasoning_tokens,
+                SUM(estimated_usd) AS estimated_usd
+            FROM token_usage_events
+            WHERE {where}
+            GROUP BY model
+            """,
+            params,
+        ).fetchall()
+        return [
+            {
+                "model": str(r["model"]),
+                "fresh_input_tokens": int(r["fresh_input_tokens"] or 0),
+                "cached_input_tokens": int(r["cached_input_tokens"] or 0),
+                "cache_write_tokens": int(r["cache_write_tokens"] or 0),
+                "output_tokens": int(r["output_tokens"] or 0),
+                "reasoning_tokens": int(r["reasoning_tokens"] or 0),
+                "estimated_usd": float(r["estimated_usd"] or 0.0),
+            }
             for r in rows
         ]
