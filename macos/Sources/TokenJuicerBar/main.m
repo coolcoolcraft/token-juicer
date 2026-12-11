@@ -553,24 +553,58 @@
         return;
     }
     [self showActionMessage:TJLoc(@"msg.checking_update") autoDismiss:NO];
+    NSString *bundleVer = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+    NSString *fallbackVer = (bundleVer.length > 0) ? bundleVer : @"0.3.1";
+
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSPipe *p = [NSPipe pipe];
+        NSPipe *errPipe = [NSPipe pipe];
         t.standardOutput = p;
-        t.standardError = [NSFileHandle fileHandleWithNullDevice];
+        t.standardError = errPipe;
         NSData *data = nil;
+        NSData *errData = nil;
+        NSError *launchErr = nil;
         @try {
-            if ([t launchAndReturnError:nil]) {
+            if ([t launchAndReturnError:&launchErr]) {
                 [t waitUntilExit];
                 data = [p.fileHandleForReading readDataToEndOfFile];
+                errData = [errPipe.fileHandleForReading readDataToEndOfFile];
             }
         } @catch (NSException *ignored) {}
         NSDictionary *info = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         BOOL hasUpdate = [info isKindOfClass:[NSDictionary class]] && [info[@"has_update"] boolValue];
-        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.3.0") : @"0.3.0";
+        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: fallbackVer) : fallbackVer;
         NSString *latVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_version"] ?: curVer) : curVer;
         NSString *latTag = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_tag"] ?: [@"v" stringByAppendingString:latVer]) : [@"v" stringByAppendingString:latVer];
         NSString *relUrl = [info isKindOfClass:[NSDictionary class]] ? (info[@"release_url"] ?: @"") : @"";
         BOOL hasErr = ![info isKindOfClass:[NSDictionary class]] || (info[@"error"] && ![info[@"error"] isKindOfClass:[NSNull class]]);
+
+        if (hasErr) {
+            NSString *errDetail = nil;
+            if ([info isKindOfClass:[NSDictionary class]] && [info[@"error"] isKindOfClass:[NSString class]]) {
+                errDetail = info[@"error"];
+            } else if (launchErr) {
+                errDetail = launchErr.localizedDescription;
+            } else if (errData.length > 0) {
+                errDetail = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding];
+            } else if (data.length > 0) {
+                errDetail = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            } else {
+                errDetail = [NSString stringWithFormat:@"exit=%d empty output", t.terminationStatus];
+            }
+            NSString *logDir = [NSHomeDirectory() stringByAppendingPathComponent:@".token_juicer"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:logDir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *logPath = [logDir stringByAppendingPathComponent:@"update.log"];
+            NSString *line = [NSString stringWithFormat:@"[menubar-check-update] %@\n", errDetail ?: @"unknown"];
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:logPath];
+            if (fh) {
+                [fh seekToEndOfFile];
+                [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+                [fh closeFile];
+            } else {
+                [line writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            }
+        }
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (hasUpdate) {

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from token_juicer.config import JuicerConfig
+from token_juicer.i18n import t
 from token_juicer.models import (
     PoolDecision,
     PoolEvaluation,
@@ -234,6 +235,7 @@ def evaluate_pool(
         else None
     )
 
+    lang = config.effective_language()
     weekly_pace = evaluate_weekly_pace(pool, config, now)
     spec = config.get_pool_spec(pool.pool_id)
     rec_tier = _select_pool_tier(pool, config, weekly_pace)
@@ -250,7 +252,7 @@ def evaluate_pool(
             weekly_remaining_pct=0.0,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason="周配额已归零，已触发周耗尽钳位（5h 槽位强制钳位 0%）",
+            reason=t("sched.reason.weekly_clamped", lang),
             clamped_by_weekly=True,
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
@@ -268,7 +270,7 @@ def evaluate_pool(
             weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason=f"限流冷却中（剩余 {rem_cd // 60}m {rem_cd % 60}s）",
+            reason=t("sched.reason.cooldown", lang, m=rem_cd // 60, s=rem_cd % 60),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
         )
@@ -284,7 +286,7 @@ def evaluate_pool(
             weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason="已触达 7 天周配额安全保护线，暂停后台榨汁以保留真人额度",
+            reason=t("sched.reason.weekly_hard_stop", lang),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
         )
@@ -299,7 +301,7 @@ def evaluate_pool(
             weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason="当前 5h 窗口已耗尽，等待窗口重置",
+            reason=t("sched.reason.exhausted", lang),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
         )
@@ -320,7 +322,7 @@ def evaluate_pool(
             weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason=f"命中 {config.morning_primer_time} 早高峰相位对齐窗口，执行极简开窗点火",
+            reason=t("sched.reason.primer", lang, time=config.morning_primer_time),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
         )
@@ -340,7 +342,7 @@ def evaluate_pool(
             weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason=f"临期冲刺：距 5h 重置仅剩 {sec_to_win // 60} 分钟且剩余 {raw_window_rem_pct:.0f}%，解锁保留水位",
+            reason=t("sched.reason.sprint", lang, mins=sec_to_win // 60, pct=f"{raw_window_rem_pct:.0f}"),
             allow_light_only=(weekly_pace == WeeklyPaceMode.THROTTLE_LIGHT),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
@@ -358,7 +360,7 @@ def evaluate_pool(
             weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason="检测到真人正在活跃操作，5h 池后台任务立即避让",
+            reason=t("sched.reason.human_active", lang),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
         )
@@ -374,7 +376,7 @@ def evaluate_pool(
                 weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
                 seconds_to_window_reset=sec_to_win,
                 seconds_to_weekly_reset=sec_to_week,
-                reason=f"周消耗偏快，已降档为 {rec_tier} 轻量执行",
+                reason=t("sched.reason.throttle_light", lang, tier=rec_tier),
                 allow_light_only=True,
                 probe_source=pool.probe_source,
                 recommended_model_tier=rec_tier,
@@ -388,7 +390,7 @@ def evaluate_pool(
             weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason="周消耗高于线性配速线，暂停 Codex 非临期后台榨汁",
+            reason=t("sched.reason.weekly_throttled", lang),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
         )
@@ -404,9 +406,9 @@ def evaluate_pool(
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
             reason=(
-                "周重置前 24h 倾泻模式（POUR_MODE）"
+                t("sched.reason.pour_mode", lang)
                 if weekly_pace == WeeklyPaceMode.POUR_MODE
-                else "非工作时段无人满窗，允许执行异步任务"
+                else t("sched.reason.night_run", lang)
             ),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
@@ -423,7 +425,7 @@ def evaluate_pool(
             weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
             seconds_to_window_reset=sec_to_win,
             seconds_to_weekly_reset=sec_to_week,
-            reason=f"工作时段空闲且水位 ({raw_window_rem_pct:.0f}%) 高于保留线 ({config.interactive_reserve_pct:.0f}%)",
+            reason=t("sched.reason.idle_fill", lang, rem=f"{raw_window_rem_pct:.0f}", reserve=f"{config.interactive_reserve_pct:.0f}"),
             probe_source=pool.probe_source,
             recommended_model_tier=rec_tier,
         )
@@ -437,7 +439,7 @@ def evaluate_pool(
         weekly_remaining_pct=round(weekly_rem_pct, 2) if weekly_rem_pct is not None else None,
         seconds_to_window_reset=sec_to_win,
         seconds_to_weekly_reset=sec_to_week,
-        reason=f"已触及白天真人保留水位（{config.interactive_reserve_pct:.0f}%），留给实时交互",
+        reason=t("sched.reason.reserved_human", lang, reserve=f"{config.interactive_reserve_pct:.0f}"),
         probe_source=pool.probe_source,
         recommended_model_tier=rec_tier,
     )

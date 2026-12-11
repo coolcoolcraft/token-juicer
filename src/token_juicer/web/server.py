@@ -188,6 +188,7 @@ def create_app(
     @app.get("/api/status")
     def get_status() -> dict:
         now = datetime.now().astimezone()
+        lang = engine.config.effective_language()
         human_active = engine.human_monitor.is_human_active()
         evals = engine.evaluate_all_pools(now=now, human_active=human_active)
         pools_by_id = {p.pool_id: p for p in engine.db.list_pools()}
@@ -196,10 +197,14 @@ def create_app(
         for ev in evals:
             p = pools_by_id[ev.pool_id]
             avail, avail_msg = engine.drivers[ev.pool_id].is_available()
+            pool_name_key = f"pool.name.{p.pool_id.value}"
+            localized_name = t(pool_name_key, lang)
+            if localized_name == pool_name_key:
+                localized_name = p.display_name
             pool_cards.append(
                 {
                     "pool_id": p.pool_id.value,
-                    "display_name": p.display_name,
+                    "display_name": localized_name,
                     "window_type": p.window_type,
                     "probe_source": ev.probe_source,
                     "decision": ev.decision.value,
@@ -367,7 +372,7 @@ def create_app(
                 tag = raw_tag.strip()
         res = apply_update(tag=tag)
         if not res.get("ok"):
-            raise HTTPException(status_code=400, detail=res.get("error") or "自动更新失败")
+            raise HTTPException(status_code=400, detail=res.get("error") or t("api.err.update_failed", engine.config.effective_language()))
         return res
 
     @app.get("/api/providers")
@@ -473,10 +478,11 @@ def create_app(
                     if _is_executable_file(inner):
                         candidate = inner
                         break
+            lang = engine.config.effective_language()
             if not candidate.is_file():
-                raise HTTPException(status_code=400, detail=f"找不到指定的可执行文件: {cleaned}")
+                raise HTTPException(status_code=400, detail=t("api.err.bin_not_found", lang, path=cleaned))
             if not _is_executable_file(candidate):
-                raise HTTPException(status_code=400, detail=f"该文件缺少可执行权限或不是有效可执行文件: {cleaned}")
+                raise HTTPException(status_code=400, detail=t("api.err.bin_not_exec", lang, path=cleaned))
             setattr(engine.config, attr, str(candidate))
         engine.config.save_binary_paths()
         return _binary_settings_payload()
@@ -500,7 +506,7 @@ def create_app(
         valid_ids = {p.value for p in PoolId}
         cleaned = [str(x).strip() for x in req.visible_pools if str(x).strip() in valid_ids]
         if not cleaned:
-            raise HTTPException(status_code=400, detail="至少保留 1 个显示的额度池")
+            raise HTTPException(status_code=400, detail=t("api.err.min_one_pool", engine.config.effective_language()))
         engine.config.visible_pools = cleaned
         engine.config.save_display_settings()
         return _display_settings_payload()
@@ -526,7 +532,7 @@ def create_app(
             if val is None or val == 0:
                 setattr(engine.config, attr, None)
             elif val < 0:
-                raise HTTPException(status_code=400, detail="月费不能为负数")
+                raise HTTPException(status_code=400, detail=t("api.err.negative_fee", engine.config.effective_language()))
             else:
                 setattr(engine.config, attr, round(float(val), 2))
         for attr, val in (
@@ -538,7 +544,7 @@ def create_app(
             else:
                 day = int(val)
                 if not (1 <= day <= 31):
-                    raise HTTPException(status_code=400, detail="每月续费日必须在 1 到 31 之间")
+                    raise HTTPException(status_code=400, detail=t("api.err.invalid_billing_day", engine.config.effective_language()))
                 setattr(engine.config, attr, day)
         engine.config.save_billing_settings()
         return _billing_settings_payload()

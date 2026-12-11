@@ -2,6 +2,16 @@
 
 所有正式版本的更新说明均维护在此文件中。GitHub Actions 在发布新 tag 时会自动提取对应版本内容写入 GitHub Release。
 
+## v0.3.1
+
+### Fixes / 修复与优化
+- **Complete English Localization (补齐英文界面残留中文)**：
+  - Localized all 13 scheduler pool evaluation reason strings (`scheduler.py`) and pool display titles (`Codex 5h×7d Pool (OpenAI)` / `Antigravity ... Pool (Google)`) across backend API and Web Console.
+  - Localized remaining Web API validation error messages (`web/server.py`).
+- **macOS & Cross-Platform Update Check Hardening (检查更新可靠性加固)**：
+  - Increased `check_for_updates` per-attempt timeout from 5s to 10s and added system `curl` as a 4th fallback (native macOS Keychain TLS & SOCKS5/PAC proxy support).
+  - Logged check-update failures (including `stderr` and error details from `TokenJuicerBar`) to `~/.token_juicer/update.log` for diagnostics.
+
 ## v0.3.0
 
 ### Highlights / 新增与优化

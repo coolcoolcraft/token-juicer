@@ -549,6 +549,9 @@
         "sidecar.deploying": "部署中...",
         "sidecar.remote_fail": "远程部署失败 ({host})",
         "sidecar.remote_ok": "已部署到 {host}，请在远端 Antigravity 的 Automations 中启用「TokenJuicer 续跑桥」",
+        "pool.name.codex_5h": "Codex 5h×7d 池 (OpenAI)",
+        "pool.name.antigravity_gemini": "Antigravity Gemini 5h×7d 池 (Google)",
+        "pool.name.antigravity_3p": "Antigravity Claude/GPT 5h×7d 池 (Google)",
         "pool.probe_tip": "探针: {src} · {drv}",
         "pool.driver_ready": "执行通道已就绪",
         "pool.driver_disconnected": "未连接客户端",
@@ -789,6 +792,9 @@
         "sidecar.deploying": "Deploying...",
         "sidecar.remote_fail": "Remote deploy failed ({host})",
         "sidecar.remote_ok": "Deployed to {host} — enable the bridge in remote Antigravity Automations",
+        "pool.name.codex_5h": "Codex 5h×7d Pool (OpenAI)",
+        "pool.name.antigravity_gemini": "Antigravity Gemini 5h×7d Pool (Google)",
+        "pool.name.antigravity_3p": "Antigravity Claude/GPT 5h×7d Pool (Google)",
         "pool.probe_tip": "Probe: {src} · {drv}",
         "pool.driver_ready": "Channel Ready",
         "pool.driver_disconnected": "Client Offline",
@@ -1342,7 +1348,7 @@
           <div class="card" title="${esc(techTip)}">
             <div class="tank-header">
               <div>
-                <div class="tank-title">${esc(p.display_name)}</div>
+                <div class="tank-title">${esc(I18N[currentLang]?.[`pool.name.${p.pool_id}`] || p.display_name)}</div>
                 <div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap">
                   <span class="badge ${badgeClass(p.decision)}">${esc(decLbl)}</span>
                   <span class="badge ${p.driver_available ? 'ok' : 'warn'}" title="${esc(p.driver_status)}">${esc(p.driver_available ? t("pool.driver_ready") : (isLocalEst ? t("pool.driver_disconnected") : t("pool.driver_not_ready")))}</span>

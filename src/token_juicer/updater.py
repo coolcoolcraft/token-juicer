@@ -199,10 +199,48 @@ def _fetch_via_rest_api(
     return tag, html_url
 
 
+def _fetch_via_curl_redirect(
+    repo: str,
+    user_agent: str,
+    timeout: float,
+) -> tuple[str, str]:
+    """Fallback using system curl (supports macOS Keychain TLS & SOCKS5/PAC proxies)."""
+    curl_bin = "/usr/bin/curl" if sys.platform == "darwin" and Path("/usr/bin/curl").is_file() else shutil.which("curl")
+    if not curl_bin:
+        raise FileNotFoundError("curl not found")
+    latest_url = f"https://github.com/{repo}/releases/latest"
+    res = subprocess.run(
+        [
+            curl_bin,
+            "-fsSLI",
+            "--max-time",
+            str(max(3, int(timeout))),
+            "-A",
+            user_agent,
+            "-o",
+            os.devnull,
+            "-w",
+            "%{url_effective}",
+            latest_url,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout + 2.0,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise OSError(f"curl exit={res.returncode}: {(res.stderr or '').strip()[:160]}")
+    final_url = (res.stdout or "").strip()
+    tag = _extract_tag_from_url(final_url)
+    if not tag:
+        raise ValueError(f"No release tag found in curl effective URL: {final_url}")
+    return tag, f"https://github.com/{repo}/releases/tag/{tag}"
+
+
 def check_for_updates(
     current_version: str = __version__,
     repo: str = DEFAULT_REPO,
-    timeout: float = 5.0,
+    timeout: float = 10.0,
     force: bool = False,
 ) -> dict:
     """Check GitHub Releases latest tag without hitting anonymous REST API rate limits."""
@@ -226,6 +264,7 @@ def check_for_updates(
         ("redirect", _fetch_via_web_redirect),
         ("atom", _fetch_via_releases_atom),
         ("api", _fetch_via_rest_api),
+        ("curl", _fetch_via_curl_redirect),
     ):
         try:
             tag, html_url = fetcher(repo, user_agent, timeout)
@@ -244,6 +283,13 @@ def check_for_updates(
         except (urllib.error.URLError, TimeoutError, OSError, ValueError, ET.ParseError) as exc:
             errors.append(f"{source_name}: {exc}")
 
+    err_msg = "; ".join(errors) if errors else "unknown error"
+    try:
+        log_path = _juicer_home_dir() / "update.log"
+        with log_path.open("a", encoding="utf-8", errors="replace") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [check-update] ERROR: {err_msg}\n")
+    except OSError:
+        pass
     # Do not poison the 1-hour cache with transient network errors
     return {
         "current_version": current_version,
@@ -252,7 +298,7 @@ def check_for_updates(
         "has_update": False,
         "release_url": fallback_url,
         "source": None,
-        "error": "; ".join(errors) if errors else "unknown error",
+        "error": err_msg,
     }
 
 
