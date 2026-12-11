@@ -268,7 +268,7 @@
         </div>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--border)">
-        <span class="sub" style="margin:0">等效 API 费用按公开模型单价离线估算，仅作订阅回本参考；留空月费则仅展示 Token 与参考价值。</span>
+        <span class="sub" style="margin:0">等效 API 费用优先同步 LiteLLM 开源价格库（离线自动回退内置价目表），含缓存折扣与 &gt;200K 阶梯价；留空月费则仅展示 Token 与参考价值。</span>
         <button type="button" class="btn-sm btn-green" onclick="saveBillingSettings(this)">💾 保存订阅周期</button>
       </div>
 
@@ -777,6 +777,10 @@
           statusHtml = `<button type="button" class="btn-sm btn-ghost" onclick="openBillingSettings()">填月费/续费日算回本 →</button>`;
         }
         const feeText = pr.monthly_fee_usd != null ? ` / 订阅 ${fmtUsd(pr.monthly_fee_usd)}` : "";
+        const pricing = cachedUsage && cachedUsage.pricing ? cachedUsage.pricing : null;
+        const pricingNote = pricing && (pricing.source === "litellm_live" || pricing.source === "litellm_cache")
+          ? `参考价：LiteLLM 价格库（${pricing.models_loaded || 0} 模型 · 含缓存与 >200K 阶梯价）`
+          : "参考价：离线内置价目表（含缓存与 >200K 阶梯价）";
         return `
           <div class="payback-card">
             <div class="payback-top">
@@ -791,6 +795,7 @@
               <span>累计 <b>${fmtTok(pr.total_tokens)}</b> tok${pr.total_tokens > 0 ? ` · 缓存命中 ${pr.cache_hit_rate}%` : ""}</span>
               <span>等效 API 价值 <strong class="usage-usd">${fmtUsd(pr.estimated_usd)}</strong>${feeText}</span>
             </div>
+            <div class="sub" style="margin-top:4px;font-size:0.72rem">${esc(pricingNote)}</div>
           </div>`;
       }).join("");
     }

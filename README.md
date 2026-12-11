@@ -76,13 +76,21 @@ curl -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scr
 
 ### Windows
 
-在 **PowerShell** 里一行命令即可，无需预装 Python、uv 或 Git：
+**推荐一行命令安装**（使用 Windows 10/11 内置 `curl`，自动下载并核对 `SHA256`，可避免 `irm | iex` 被安全策略拦截及 `.ps1` 执行策略报错；无需预装 Python、uv 或 Git）：
 
-```powershell
-irm https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.ps1 | iex
+**CMD（命令提示符）：**
+
+```cmd
+curl -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.ps1 -o "%TEMP%\tj-install.ps1" && powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\tj-install.ps1"
 ```
 
-脚本会自动下载 `TokenJuicer-windows.zip`、解压到 `%LOCALAPPDATA%\TokenJuicer`、把 `juicer.exe` 加入用户 PATH、创建开始菜单快捷方式、部署续跑桥并启动系统托盘。装完重开终端就能用 `juicer` 命令。
+**PowerShell（注意使用 `curl.exe`）：**
+
+```powershell
+curl.exe -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.ps1 -o "$env:TEMP\tj-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\tj-install.ps1"
+```
+
+脚本会自动下载并校验 `TokenJuicer-windows.zip`、停止旧版托盘与 Web 进程、解压到 `%LOCALAPPDATA%\TokenJuicer`、把 `juicer.exe` 加入用户 PATH、创建开始菜单快捷方式、部署续跑桥并启动系统托盘。装完重开终端就能用 `juicer` 命令。
 
 也可以手动下载 [TokenJuicer-windows.zip](https://github.com/coolcoolcraft/token-juicer/releases/latest/download/TokenJuicer-windows.zip) 解压运行 `TokenJuicer.exe`。
 

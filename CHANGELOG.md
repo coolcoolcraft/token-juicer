@@ -2,6 +2,18 @@
 
 所有正式版本的更新说明均维护在此文件中。GitHub Actions 在发布新 tag 时会自动提取对应版本内容写入 GitHub Release。
 
+## v0.2.12
+
+### 新增与优化
+- **Token 统计与价格折算对齐主流开源项目（`ccusage` / `tokscale` / `tokenmeter`）**：
+  - 优先拉取 LiteLLM 官方 `model_prices_and_context_window.json` 价格库并在 `~/.token_juicer/litellm_pricing_cache.json` 缓存 24 小时，离线或超时时静默回退到本地缓存与内置价目表；模型匹配顺序与 `ccusage` 一致（支持厂商前缀、`-low/-medium/-high/-thinking` 后缀归一化及最长边界前缀匹配）。
+  - 新增单轮 `>200K` 上下文分段阶梯计价，逐轮独立结算，避免多轮短对话累计误判为高阶梯价。
+  - 加固 Codex 与 Antigravity 边界统计：Codex 分叉/子会话首条事件优先使用 `last_token_usage` 防止父会话历史重复计费，缺失模型回退 `gpt-5`；防御性截断越界的 `cached_input_tokens` 与 `cache_write_tokens`；`reasoning_output_tokens` 单独展示不重复计费。
+  - Web 控制台回本卡片底部新增参考定价来源提示（LiteLLM 价格库 / 离线内置价目表）。
+- **Windows 一键安装升级为 `curl` 落地执行 + `SHA256` 校验**：
+  - `scripts/install.ps1` 优先使用 Windows 10/11 内置 `curl.exe` 下载安装包，新增 `SHA256SUMS.txt` 校验，并在覆盖安装前同时停止旧版托盘与 `juicer.exe web` 进程。
+  - `README.md` 更新 Windows 推荐安装命令为 `curl`（CMD）与 `curl.exe`（PowerShell）落地后 `-ExecutionPolicy Bypass` 执行，避免 `irm | iex` 触发安全策略拦截或 `.ps1` 执行策略报错。
+
 ## v0.2.11
 
 ### 修复与优化

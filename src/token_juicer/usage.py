@@ -1,9 +1,13 @@
-"""Window-aligned local token usage scanner, offline pricing, and billing cycle payback."""
+"""Window-aligned local token usage scanner, LiteLLM-aligned pricing, and billing cycle payback."""
 
 from __future__ import annotations
 
 import calendar
 import json
+import re
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,77 +17,473 @@ from token_juicer.config import JuicerConfig
 from token_juicer.db import JuicerDB
 from token_juicer.models import PoolId, PoolState
 
+LITELLM_PRICING_URL = (
+    "https://raw.githubusercontent.com/BerriAI/litellm/main/"
+    "model_prices_and_context_window.json"
+)
+LITELLM_CACHE_FILENAME = "litellm_pricing_cache.json"
+LITELLM_CACHE_TTL_SECONDS = 24 * 3600
+TIERED_THRESHOLD_TOKENS = 200_000
 
-# Offline reference API pricing in USD per 1M tokens:
-# (fresh_input, cached_input_read, cache_write, output)
-# Prices reflect public list rates; used strictly for subscription payback estimation.
-_MODEL_PRICING_RULES: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
-    # OpenAI Codex / GPT-5 / GPT-6 / o-series
-    ("gpt-5.4-mini", (0.75, 0.075, 0.75, 4.50)),
-    ("gpt-5.4", (2.50, 0.25, 2.50, 15.00)),
-    ("gpt-5.3-codex", (1.75, 0.175, 1.75, 14.00)),
-    ("gpt-5.2-codex", (1.75, 0.175, 1.75, 14.00)),
-    ("gpt-5.1-codex-mini", (0.25, 0.025, 0.25, 2.00)),
-    ("gpt-5.1-codex", (1.25, 0.125, 1.25, 10.00)),
-    ("gpt-5-mini", (0.25, 0.025, 0.25, 2.00)),
-    ("gpt-5-nano", (0.05, 0.005, 0.05, 0.40)),
-    ("gpt-5", (1.25, 0.125, 1.25, 10.00)),
-    ("gpt-6", (2.50, 0.25, 2.50, 15.00)),
-    ("codex-mini", (1.50, 0.375, 1.50, 6.00)),
-    ("codex-auto-review", (1.75, 0.175, 1.75, 14.00)),
-    ("o4-mini", (1.10, 0.275, 1.10, 4.40)),
-    ("o3-mini", (1.10, 0.55, 1.10, 4.40)),
-    ("o3", (2.00, 0.50, 2.00, 8.00)),
-    ("gpt-4.1-mini", (0.40, 0.10, 0.40, 1.60)),
-    ("gpt-4.1", (2.00, 0.50, 2.00, 8.00)),
-    ("gpt-4o-mini", (0.15, 0.075, 0.15, 0.60)),
-    ("gpt-4o", (2.50, 1.25, 2.50, 10.00)),
-    # Google Gemini (including Antigravity codenames)
-    ("gemini-4-neon", (2.00, 0.20, 2.00, 12.00)),
-    ("gemini-4-carbon", (1.25, 0.125, 1.25, 10.00)),
-    ("gemini-4-hydrogen", (0.30, 0.03, 0.30, 2.50)),
-    ("gemini-3-pro", (2.00, 0.20, 2.00, 12.00)),
-    ("gemini-3-flash", (0.30, 0.03, 0.30, 2.50)),
-    ("gemini-2.5-pro", (1.25, 0.125, 1.25, 10.00)),
-    ("gemini-2.5-flash", (0.30, 0.03, 0.30, 2.50)),
-    ("gemini-2.0-flash", (0.10, 0.025, 0.10, 0.40)),
-    # Anthropic Claude (e.g. via Antigravity 3P pool)
-    ("claude-opus-4", (15.00, 1.50, 18.75, 75.00)),
-    ("claude-sonnet-5", (3.00, 0.30, 3.75, 15.00)),
-    ("claude-sonnet-4", (3.00, 0.30, 3.75, 15.00)),
-    ("claude-3-7-sonnet", (3.00, 0.30, 3.75, 15.00)),
-    ("claude-3-5-sonnet", (3.00, 0.30, 3.75, 15.00)),
-    ("claude-haiku", (0.80, 0.08, 1.00, 4.00)),
+_PROVIDER_PREFIXES: tuple[str, ...] = (
+    "",
+    "openai/",
+    "anthropic/",
+    "gemini/",
+    "google/",
+    "vertex_ai/",
+    "openrouter/openai/",
+    "openrouter/anthropic/",
+    "openrouter/google/",
+    "azure/",
 )
 
-_DEFAULT_PRICING_BY_PROVIDER: dict[str, tuple[float, float, float, float]] = {
-    "codex": (1.75, 0.175, 1.75, 14.00),
-    "antigravity": (1.25, 0.125, 1.25, 10.00),
+_EFFORT_SUFFIX_RE = re.compile(
+    r"-(?:low|medium|high|xhigh|minimal|thinking|preview|latest)$"
+)
+
+
+@dataclass(frozen=True)
+class ModelPricing:
+    """Reference API pricing in USD per 1M tokens (including >200K tiered rates)."""
+
+    input_per_m: float
+    cache_read_per_m: float
+    cache_write_per_m: float
+    output_per_m: float
+    input_above_200k_per_m: Optional[float] = None
+    cache_read_above_200k_per_m: Optional[float] = None
+    cache_write_above_200k_per_m: Optional[float] = None
+    output_above_200k_per_m: Optional[float] = None
+
+    def base_tuple(self) -> tuple[float, float, float, float]:
+        return (
+            self.input_per_m,
+            self.cache_read_per_m,
+            self.cache_write_per_m,
+            self.output_per_m,
+        )
+
+    def to_compact_dict(self) -> dict[str, float]:
+        out: dict[str, float] = {
+            "in": self.input_per_m,
+            "cr": self.cache_read_per_m,
+            "cw": self.cache_write_per_m,
+            "out": self.output_per_m,
+        }
+        if self.input_above_200k_per_m is not None:
+            out["in_200k"] = self.input_above_200k_per_m
+        if self.cache_read_above_200k_per_m is not None:
+            out["cr_200k"] = self.cache_read_above_200k_per_m
+        if self.cache_write_above_200k_per_m is not None:
+            out["cw_200k"] = self.cache_write_above_200k_per_m
+        if self.output_above_200k_per_m is not None:
+            out["out_200k"] = self.output_above_200k_per_m
+        return out
+
+    @classmethod
+    def from_compact_dict(cls, raw: dict[str, Any]) -> Optional["ModelPricing"]:
+        try:
+            r_in = float(raw["in"])
+            r_out = float(raw["out"])
+            r_cr = float(raw.get("cr", r_in))
+            r_cw = float(raw.get("cw", r_in))
+        except (KeyError, TypeError, ValueError):
+            return None
+        if r_in < 0 or r_out < 0 or r_cr < 0 or r_cw < 0:
+            return None
+
+        def _opt_float(key: str) -> Optional[float]:
+            val = raw.get(key)
+            if val is None:
+                return None
+            try:
+                f = float(val)
+                return f if f >= 0 else None
+            except (TypeError, ValueError):
+                return None
+
+        return cls(
+            input_per_m=r_in,
+            cache_read_per_m=r_cr,
+            cache_write_per_m=r_cw,
+            output_per_m=r_out,
+            input_above_200k_per_m=_opt_float("in_200k"),
+            cache_read_above_200k_per_m=_opt_float("cr_200k"),
+            cache_write_above_200k_per_m=_opt_float("cw_200k"),
+            output_above_200k_per_m=_opt_float("out_200k"),
+        )
+
+
+@dataclass(frozen=True)
+class PricingCatalog:
+    """Loaded pricing catalog (LiteLLM live/cached or offline built-in)."""
+
+    models: dict[str, ModelPricing]
+    source: str  # "litellm_live" | "litellm_cache" | "offline_builtin"
+    updated_at: Optional[str] = None
+
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "models_loaded": len(self.models),
+            "updated_at": self.updated_at,
+            "tiered_200k_enabled": True,
+        }
+
+
+# Offline reference API pricing in USD per 1M tokens.
+# Used when LiteLLM pricing JSON is unavailable or for internal codename models
+# not yet listed upstream (e.g. Antigravity gemini-4-* codenames).
+_OFFLINE_PRICING_RULES: tuple[tuple[str, ModelPricing], ...] = (
+    # OpenAI Codex / GPT-5 / GPT-6 / o-series
+    ("gpt-5.4-mini", ModelPricing(0.75, 0.075, 0.75, 4.50)),
+    ("gpt-5.4", ModelPricing(2.50, 0.25, 2.50, 15.00, 5.00, 0.50, 5.00, 22.50)),
+    ("gpt-5.3-codex", ModelPricing(1.75, 0.175, 1.75, 14.00)),
+    ("gpt-5.2-codex", ModelPricing(1.75, 0.175, 1.75, 14.00)),
+    ("gpt-5.1-codex-mini", ModelPricing(0.25, 0.025, 0.25, 2.00)),
+    ("gpt-5.1-codex", ModelPricing(1.25, 0.125, 1.25, 10.00)),
+    ("gpt-5-mini", ModelPricing(0.25, 0.025, 0.25, 2.00)),
+    ("gpt-5-nano", ModelPricing(0.05, 0.005, 0.05, 0.40)),
+    ("gpt-5", ModelPricing(1.25, 0.125, 1.25, 10.00)),
+    ("gpt-6", ModelPricing(2.50, 0.25, 2.50, 15.00, 5.00, 0.50, 5.00, 22.50)),
+    ("codex-mini", ModelPricing(1.50, 0.375, 1.50, 6.00)),
+    ("codex-auto-review", ModelPricing(1.75, 0.175, 1.75, 14.00)),
+    ("o4-mini", ModelPricing(1.10, 0.275, 1.10, 4.40)),
+    ("o3-mini", ModelPricing(1.10, 0.55, 1.10, 4.40)),
+    ("o3", ModelPricing(2.00, 0.50, 2.00, 8.00)),
+    ("gpt-4.1-mini", ModelPricing(0.40, 0.10, 0.40, 1.60)),
+    ("gpt-4.1", ModelPricing(2.00, 0.50, 2.00, 8.00)),
+    ("gpt-4o-mini", ModelPricing(0.15, 0.075, 0.15, 0.60)),
+    ("gpt-4o", ModelPricing(2.50, 1.25, 2.50, 10.00)),
+    # Google Gemini (including Antigravity codenames)
+    ("gemini-4-neon", ModelPricing(2.00, 0.20, 2.00, 12.00, 4.00, 0.40, 4.00, 18.00)),
+    ("gemini-4-carbon", ModelPricing(1.25, 0.125, 1.25, 10.00, 2.50, 0.25, 2.50, 15.00)),
+    ("gemini-4-hydrogen", ModelPricing(0.30, 0.03, 0.30, 2.50)),
+    ("gemini-3-pro", ModelPricing(2.00, 0.20, 2.00, 12.00, 4.00, 0.40, 4.00, 18.00)),
+    ("gemini-3-flash", ModelPricing(0.30, 0.03, 0.30, 2.50)),
+    ("gemini-2.5-pro", ModelPricing(1.25, 0.125, 1.25, 10.00, 2.50, 0.25, 2.50, 15.00)),
+    ("gemini-2.5-flash", ModelPricing(0.30, 0.03, 0.30, 2.50)),
+    ("gemini-2.0-flash", ModelPricing(0.10, 0.025, 0.10, 0.40)),
+    # Anthropic Claude (e.g. via Antigravity 3P pool)
+    ("claude-opus-4", ModelPricing(15.00, 1.50, 18.75, 75.00, 30.00, 3.00, 37.50, 112.50)),
+    ("claude-sonnet-5", ModelPricing(3.00, 0.30, 3.75, 15.00, 6.00, 0.60, 7.50, 22.50)),
+    ("claude-sonnet-4", ModelPricing(3.00, 0.30, 3.75, 15.00, 6.00, 0.60, 7.50, 22.50)),
+    ("claude-3-7-sonnet", ModelPricing(3.00, 0.30, 3.75, 15.00)),
+    ("claude-3-5-sonnet", ModelPricing(3.00, 0.30, 3.75, 15.00)),
+    ("claude-haiku", ModelPricing(0.80, 0.08, 1.00, 4.00)),
+)
+
+_DEFAULT_PRICING_BY_PROVIDER: dict[str, ModelPricing] = {
+    "codex": ModelPricing(1.25, 0.125, 1.25, 10.00),  # aligns with gpt-5 baseline
+    "antigravity": ModelPricing(1.25, 0.125, 1.25, 10.00, 2.50, 0.25, 2.50, 15.00),
 }
+
+_MEMORY_CATALOG_CACHE: dict[str, tuple[float, PricingCatalog]] = {}
+_MEMORY_CATALOG_TTL_SECONDS = 300.0
+
+
+def parse_litellm_pricing_json(raw: dict[str, Any]) -> dict[str, ModelPricing]:
+    """Extract chat/completion model pricing (per 1M tokens) from LiteLLM's JSON."""
+    parsed: dict[str, ModelPricing] = {}
+    if not isinstance(raw, dict):
+        return parsed
+
+    for model_key, entry in raw.items():
+        if not isinstance(model_key, str) or model_key == "sample_spec":
+            continue
+        if not isinstance(entry, dict):
+            continue
+        mode = str(entry.get("mode") or "").lower()
+        if mode and mode not in ("chat", "completion", "responses"):
+            continue
+
+        raw_in = entry.get("input_cost_per_token")
+        raw_out = entry.get("output_cost_per_token")
+        if raw_in is None and raw_out is None:
+            continue
+        try:
+            in_per_m = round(float(raw_in or 0.0) * 1_000_000.0, 6)
+            out_per_m = round(float(raw_out or 0.0) * 1_000_000.0, 6)
+        except (TypeError, ValueError):
+            continue
+        if in_per_m < 0 or out_per_m < 0 or (in_per_m == 0 and out_per_m == 0):
+            continue
+
+        def _per_m(field: str, fallback: Optional[float] = None) -> Optional[float]:
+            val = entry.get(field)
+            if val is None:
+                return fallback
+            try:
+                f = round(float(val) * 1_000_000.0, 6)
+                return f if f >= 0 else fallback
+            except (TypeError, ValueError):
+                return fallback
+
+        cr_per_m = _per_m("cache_read_input_token_cost", in_per_m)
+        cw_per_m = _per_m("cache_creation_input_token_cost", in_per_m)
+        in_200k = _per_m("input_cost_per_token_above_200k_tokens")
+        cr_200k = _per_m("cache_read_input_token_cost_above_200k_tokens")
+        cw_200k = _per_m("cache_creation_input_token_cost_above_200k_tokens")
+        out_200k = _per_m("output_cost_per_token_above_200k_tokens")
+
+        key_norm = model_key.strip().lower()
+        if not key_norm:
+            continue
+        parsed[key_norm] = ModelPricing(
+            input_per_m=in_per_m,
+            cache_read_per_m=cr_per_m if cr_per_m is not None else in_per_m,
+            cache_write_per_m=cw_per_m if cw_per_m is not None else in_per_m,
+            output_per_m=out_per_m,
+            input_above_200k_per_m=in_200k,
+            cache_read_above_200k_per_m=cr_200k,
+            cache_write_above_200k_per_m=cw_200k,
+            output_above_200k_per_m=out_200k,
+        )
+    return parsed
+
+
+def _read_pricing_disk_cache(cache_path: Path) -> Optional[tuple[float, PricingCatalog]]:
+    if not cache_path.is_file():
+        return None
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    raw_models = payload.get("models")
+    if not isinstance(raw_models, dict) or not raw_models:
+        return None
+
+    models: dict[str, ModelPricing] = {}
+    for k, v in raw_models.items():
+        if isinstance(k, str) and isinstance(v, dict):
+            spec = ModelPricing.from_compact_dict(v)
+            if spec is not None:
+                models[k] = spec
+    if not models:
+        return None
+
+    try:
+        fetched_ts = float(payload.get("fetched_at_ts") or cache_path.stat().st_mtime)
+    except (OSError, TypeError, ValueError):
+        fetched_ts = 0.0
+    updated_at = str(payload.get("updated_at") or "") or None
+    return fetched_ts, PricingCatalog(
+        models=models,
+        source="litellm_cache",
+        updated_at=updated_at,
+    )
+
+
+def _write_pricing_disk_cache(
+    cache_path: Path, models: dict[str, ModelPricing], fetched_ts: float, updated_at: str
+) -> None:
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "source": "litellm",
+            "fetched_at_ts": fetched_ts,
+            "updated_at": updated_at,
+            "models": {k: v.to_compact_dict() for k, v in models.items()},
+        }
+        tmp_path = cache_path.with_suffix(".tmp")
+        tmp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        tmp_path.replace(cache_path)
+    except OSError:
+        pass
+
+
+def _fetch_litellm_pricing_raw(timeout: float = 4.0) -> Optional[dict[str, Any]]:
+    from token_juicer.updater import _build_ssl_context
+
+    req = urllib.request.Request(
+        LITELLM_PRICING_URL,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "TokenJuicer-PricingSync",
+        },
+    )
+    try:
+        with urllib.request.urlopen(
+            req, timeout=timeout, context=_build_ssl_context()
+        ) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+            return raw if isinstance(raw, dict) else None
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        return None
+
+
+def load_litellm_pricing_catalog(
+    cache_dir: Optional[Path] = None,
+    *,
+    allow_network: bool = True,
+    ttl_seconds: float = LITELLM_CACHE_TTL_SECONDS,
+    timeout: float = 4.0,
+) -> PricingCatalog:
+    """Load LiteLLM pricing catalog with 24h disk cache and silent offline fallback."""
+    base_dir = cache_dir or (Path.home() / ".token_juicer")
+    cache_key = str(base_dir)
+    now_ts = time.time()
+
+    mem = _MEMORY_CATALOG_CACHE.get(cache_key)
+    if mem is not None and (now_ts - mem[0]) < _MEMORY_CATALOG_TTL_SECONDS:
+        if not allow_network or mem[1].source != "offline_builtin":
+            return mem[1]
+
+    cache_path = base_dir / LITELLM_CACHE_FILENAME
+    disk_cached = _read_pricing_disk_cache(cache_path)
+    if disk_cached is not None:
+        fetched_ts, catalog = disk_cached
+        if (now_ts - fetched_ts) < ttl_seconds or not allow_network:
+            _MEMORY_CATALOG_CACHE[cache_key] = (now_ts, catalog)
+            return catalog
+
+    if allow_network:
+        raw = _fetch_litellm_pricing_raw(timeout=timeout)
+        if raw is not None:
+            models = parse_litellm_pricing_json(raw)
+            if models:
+                updated_at = datetime.now(timezone.utc).isoformat()
+                _write_pricing_disk_cache(cache_path, models, now_ts, updated_at)
+                catalog = PricingCatalog(
+                    models=models,
+                    source="litellm_live",
+                    updated_at=updated_at,
+                )
+                _MEMORY_CATALOG_CACHE[cache_key] = (now_ts, catalog)
+                return catalog
+
+    if disk_cached is not None:
+        _MEMORY_CATALOG_CACHE[cache_key] = (now_ts, disk_cached[1])
+        return disk_cached[1]
+
+    fallback = PricingCatalog(models={}, source="offline_builtin", updated_at=None)
+    _MEMORY_CATALOG_CACHE[cache_key] = (now_ts, fallback)
+    return fallback
+
+
+def _is_boundary_prefix(text: str, prefix: str) -> bool:
+    if text == prefix:
+        return True
+    if not text.startswith(prefix):
+        return False
+    nxt = text[len(prefix)]
+    return nxt in ("-", ".", "/", "@", ":", "_")
+
+
+def _lookup_in_catalog(
+    norm: str, catalog: Optional[PricingCatalog]
+) -> Optional[ModelPricing]:
+    if not catalog or not catalog.models or not norm:
+        return None
+    models = catalog.models
+
+    # Build candidate normalized names (exact first, then effort-suffix stripped)
+    candidates = [norm]
+    stripped = _EFFORT_SUFFIX_RE.sub("", norm)
+    if stripped and stripped != norm:
+        candidates.append(stripped)
+    # Handle dot/hyphen equivalence for Claude versions (e.g. claude-sonnet-4.5 <-> claude-sonnet-4-5)
+    for c in list(candidates):
+        if "claude" in c and "." in c:
+            alt = c.replace(".", "-")
+            if alt not in candidates:
+                candidates.append(alt)
+
+    # 1. Exact match (bare or provider-prefixed)
+    for cand in candidates:
+        for pref in _PROVIDER_PREFIXES:
+            hit = models.get(f"{pref}{cand}")
+            if hit is not None:
+                return hit
+
+    # 2. Longest boundary-prefix match (matching ccusage/tokscale fallback)
+    best_len = 0
+    best_hit: Optional[ModelPricing] = None
+    for cand in candidates:
+        for pref in _PROVIDER_PREFIXES:
+            full_cand = f"{pref}{cand}"
+            for key, spec in models.items():
+                if len(key) <= best_len:
+                    continue
+                if _is_boundary_prefix(full_cand, key) or _is_boundary_prefix(key, full_cand):
+                    # Prefer keys that are prefixes of our candidate (versioned model -> base entry)
+                    if _is_boundary_prefix(full_cand, key):
+                        best_len = len(key)
+                        best_hit = spec
+    return best_hit
+
+
+def lookup_model_pricing_spec(
+    model: str,
+    provider: str = "codex",
+    catalog: Optional[PricingCatalog] = None,
+) -> ModelPricing:
+    """Resolve full ModelPricing (including >200K tiers) following ccusage/LiteLLM order."""
+    norm = (model or "").strip().lower()
+    if norm:
+        hit = _lookup_in_catalog(norm, catalog)
+        if hit is not None:
+            return hit
+
+        # Offline built-in table (longest boundary-prefix match)
+        best_len = 0
+        best_spec: Optional[ModelPricing] = None
+        for prefix, spec in _OFFLINE_PRICING_RULES:
+            if _is_boundary_prefix(norm, prefix) and len(prefix) > best_len:
+                best_len = len(prefix)
+                best_spec = spec
+        if best_spec is not None:
+            return best_spec
+
+        # Family heuristics for unseen variants / internal codenames
+        if "opus" in norm:
+            return ModelPricing(15.00, 1.50, 18.75, 75.00, 30.00, 3.00, 37.50, 112.50)
+        if "sonnet" in norm or "claude" in norm:
+            return ModelPricing(3.00, 0.30, 3.75, 15.00, 6.00, 0.60, 7.50, 22.50)
+        if "haiku" in norm:
+            return ModelPricing(0.80, 0.08, 1.00, 4.00)
+        if "flash" in norm or "mini" in norm or "hydrogen" in norm:
+            return ModelPricing(0.30, 0.03, 0.30, 2.50)
+        if "gemini" in norm:
+            return ModelPricing(1.25, 0.125, 1.25, 10.00, 2.50, 0.25, 2.50, 15.00)
+        if "gpt" in norm or "codex" in norm:
+            return ModelPricing(1.25, 0.125, 1.25, 10.00)
+
+    return _DEFAULT_PRICING_BY_PROVIDER.get(
+        provider, ModelPricing(1.25, 0.125, 1.25, 10.00)
+    )
 
 
 def lookup_model_pricing(
-    model: str, provider: str = "codex"
+    model: str,
+    provider: str = "codex",
+    catalog: Optional[PricingCatalog] = None,
 ) -> tuple[float, float, float, float]:
-    """Return (fresh_input, cached_read, cache_write, output) USD per 1M tokens."""
-    norm = (model or "").strip().lower()
-    if norm:
-        for prefix, rates in _MODEL_PRICING_RULES:
-            if norm == prefix or norm.startswith(prefix):
-                return rates
-        if "opus" in norm:
-            return (15.00, 1.50, 18.75, 75.00)
-        if "sonnet" in norm or "claude" in norm:
-            return (3.00, 0.30, 3.75, 15.00)
-        if "haiku" in norm:
-            return (0.80, 0.08, 1.00, 4.00)
-        if "flash" in norm or "mini" in norm or "hydrogen" in norm:
-            return (0.30, 0.03, 0.30, 2.50)
-        if "gemini" in norm:
-            return (1.25, 0.125, 1.25, 10.00)
-        if "gpt" in norm or "codex" in norm:
-            return (1.75, 0.175, 1.75, 14.00)
-    return _DEFAULT_PRICING_BY_PROVIDER.get(provider, (1.50, 0.15, 1.50, 10.00))
+    """Return base (fresh_input, cached_read, cache_write, output) USD per 1M tokens."""
+    return lookup_model_pricing_spec(model, provider, catalog=catalog).base_tuple()
+
+
+def _tiered_bucket_cost(
+    tokens: int,
+    base_per_m: float,
+    above_200k_per_m: Optional[float],
+    threshold: int = TIERED_THRESHOLD_TOKENS,
+) -> float:
+    """Compute ccusage-style split-tier cost for a single token bucket."""
+    tok = max(0, int(tokens))
+    if tok <= 0:
+        return 0.0
+    if above_200k_per_m is not None and tok > threshold:
+        base_tok = threshold
+        over_tok = tok - threshold
+        return (base_tok * base_per_m + over_tok * above_200k_per_m) / 1_000_000.0
+    return (tok * base_per_m) / 1_000_000.0
 
 
 def estimate_cost_usd(
@@ -94,15 +494,28 @@ def estimate_cost_usd(
     cached_input_tokens: int,
     cache_write_tokens: int,
     output_tokens: int,
+    catalog: Optional[PricingCatalog] = None,
 ) -> float:
-    """Compute reference API cost in USD from token counts."""
-    r_in, r_cache_r, r_cache_w, r_out = lookup_model_pricing(model, provider)
+    """Compute reference API cost in USD with cache discounts and >200K tiered rates."""
+    spec = lookup_model_pricing_spec(model, provider, catalog=catalog)
     usd = (
-        max(0, fresh_input_tokens) * r_in
-        + max(0, cached_input_tokens) * r_cache_r
-        + max(0, cache_write_tokens) * r_cache_w
-        + max(0, output_tokens) * r_out
-    ) / 1_000_000.0
+        _tiered_bucket_cost(
+            fresh_input_tokens, spec.input_per_m, spec.input_above_200k_per_m
+        )
+        + _tiered_bucket_cost(
+            cached_input_tokens,
+            spec.cache_read_per_m,
+            spec.cache_read_above_200k_per_m,
+        )
+        + _tiered_bucket_cost(
+            cache_write_tokens,
+            spec.cache_write_per_m,
+            spec.cache_write_above_200k_per_m,
+        )
+        + _tiered_bucket_cost(
+            output_tokens, spec.output_per_m, spec.output_above_200k_per_m
+        )
+    )
     return round(usd, 6)
 
 
@@ -251,10 +664,11 @@ def scan_codex_file(
     start_offset: int = 0,
     last_model: Optional[str] = None,
     last_total: Optional[dict[str, int]] = None,
+    pricing_catalog: Optional[PricingCatalog] = None,
 ) -> tuple[list[dict[str, Any]], int, Optional[str], Optional[dict[str, int]]]:
     """Incrementally parse a Codex rollout JSONL file from `start_offset`."""
     events: list[dict[str, Any]] = []
-    cur_model = last_model or "codex-unknown"
+    cur_model = last_model or "gpt-5"
     prev_total = dict(last_total) if isinstance(last_total, dict) else None
     mtime = path.stat().st_mtime
     file_key = str(path)
@@ -316,6 +730,8 @@ def scan_codex_file(
                     d_out = cur_tot["output"] - prev_total.get("output", 0)
                     d_reason = max(0, cur_tot["reasoning"] - prev_total.get("reasoning", 0))
                 elif last_u is not None:
+                    # On first event (or forked subagent session), prefer last_token_usage
+                    # so copied parent cumulative history is not double-counted.
                     d_in = _safe_int(last_u.get("input_tokens"))
                     d_cache_r = _safe_int(last_u.get("cached_input_tokens"))
                     d_cache_w = _safe_int(last_u.get("cache_write_input_tokens"))
@@ -338,12 +754,14 @@ def scan_codex_file(
             if d_in == 0 and d_out == 0 and d_cache_r == 0 and d_cache_w == 0:
                 continue
 
-            # OpenAI input_tokens includes cached_input_tokens
-            if d_cache_r + d_cache_w <= d_in:
-                fresh_in = d_in - d_cache_r - d_cache_w
-            else:
-                fresh_in = max(0, d_in - d_cache_r)
+            # OpenAI input_tokens includes cached_input_tokens; defensively clamp
+            # cached_input_tokens <= input_tokens (matching ccusage/tokenmeter).
+            d_cache_r = min(d_cache_r, d_in)
+            d_cache_w = min(d_cache_w, max(0, d_in - d_cache_r))
+            fresh_in = max(0, d_in - d_cache_r - d_cache_w)
 
+            # Note: reasoning_output_tokens is already included inside OpenAI output_tokens;
+            # store separately for visibility without double-billing.
             cost = estimate_cost_usd(
                 model=cur_model,
                 provider="codex",
@@ -351,6 +769,7 @@ def scan_codex_file(
                 cached_input_tokens=d_cache_r,
                 cache_write_tokens=d_cache_w,
                 output_tokens=d_out,
+                catalog=pricing_catalog,
             )
             events.append(
                 {
@@ -377,6 +796,7 @@ def scan_antigravity_file(
     *,
     start_offset: int = 0,
     last_model: Optional[str] = None,
+    pricing_catalog: Optional[PricingCatalog] = None,
 ) -> tuple[list[dict[str, Any]], int, Optional[str]]:
     """Incrementally parse an Antigravity `transcript.jsonl` file from `start_offset`."""
     events: list[dict[str, Any]] = []
@@ -411,14 +831,20 @@ def scan_antigravity_file(
 
             in_tok = _safe_int(obj.get("input_tokens"))
             cache_r = _safe_int(obj.get("cache_read_tokens"))
-            cache_w = _safe_int(obj.get("cache_write_tokens") or obj.get("cache_creation_tokens"))
+            cache_w = _safe_int(
+                obj.get("cache_write_tokens") or obj.get("cache_creation_tokens")
+            )
             out_tok = _safe_int(obj.get("output_tokens"))
-            reason_tok = _safe_int(obj.get("reasoning_tokens") or obj.get("thinking_tokens"))
+            reason_tok = _safe_int(
+                obj.get("reasoning_tokens") or obj.get("thinking_tokens")
+            )
 
             if in_tok == 0 and out_tok == 0 and cache_r == 0 and cache_w == 0:
                 continue
 
-            fresh_in = (in_tok - cache_r) if cache_r <= in_tok else in_tok
+            # Defensively clamp cache_read_tokens <= input_tokens
+            cache_r = min(cache_r, in_tok)
+            fresh_in = max(0, in_tok - cache_r)
             pool_id = _route_antigravity_pool(cur_model)
             cost = estimate_cost_usd(
                 model=cur_model,
@@ -427,6 +853,7 @@ def scan_antigravity_file(
                 cached_input_tokens=cache_r,
                 cache_write_tokens=cache_w,
                 output_tokens=out_tok,
+                catalog=pricing_catalog,
             )
             events.append(
                 {
@@ -434,7 +861,9 @@ def scan_antigravity_file(
                     "provider": "antigravity",
                     "pool_id": pool_id,
                     "model": cur_model,
-                    "ts": _parse_iso_utc(obj.get("created_at") or obj.get("timestamp"), mtime),
+                    "ts": _parse_iso_utc(
+                        obj.get("created_at") or obj.get("timestamp"), mtime
+                    ),
                     "fresh_input_tokens": fresh_in,
                     "cached_input_tokens": cache_r,
                     "cache_write_tokens": cache_w,
@@ -454,6 +883,7 @@ def sync_local_token_usage(
     codex_sessions_dir: Optional[Path] = None,
     antigravity_brain_dir: Optional[Path] = None,
     lookback_days: int = 65,
+    pricing_catalog: Optional[PricingCatalog] = None,
 ) -> dict[str, int]:
     """Incrementally scan Codex & Antigravity local logs into SQLite."""
     codex_dir = codex_sessions_dir or (Path.home() / ".codex" / "sessions")
@@ -510,12 +940,14 @@ def sync_local_token_usage(
                     start_offset=start_offset,
                     last_model=last_model,
                     last_total=last_total,
+                    pricing_catalog=pricing_catalog,
                 )
             else:
                 evs, new_off, new_model = scan_antigravity_file(
                     path,
                     start_offset=start_offset,
                     last_model=last_model,
+                    pricing_catalog=pricing_catalog,
                 )
                 new_total = None
         except OSError:
@@ -599,15 +1031,24 @@ def build_usage_report(
     sync_logs: bool = True,
     codex_sessions_dir: Optional[Path] = None,
     antigravity_brain_dir: Optional[Path] = None,
+    pricing_catalog: Optional[PricingCatalog] = None,
+    allow_network_pricing: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Build window-aligned (5h, 7d, billing cycle) usage & payback report."""
     ts_now = now or datetime.now().astimezone()
+    allow_net = sync_logs if allow_network_pricing is None else allow_network_pricing
+    catalog = pricing_catalog or load_litellm_pricing_catalog(
+        cache_dir=config.home_dir,
+        allow_network=allow_net,
+    )
+
     scan_stats = {"scanned_files": 0, "new_events": 0}
     if sync_logs:
         scan_stats = sync_local_token_usage(
             db,
             codex_sessions_dir=codex_sessions_dir,
             antigravity_brain_dir=antigravity_brain_dir,
+            pricing_catalog=catalog,
         )
 
     pools_by_id = {p.pool_id: p for p in db.list_pools()}
@@ -698,6 +1139,7 @@ def build_usage_report(
     return {
         "now": ts_now.isoformat(),
         "scan": scan_stats,
+        "pricing": catalog.metadata(),
         "pools": pools_out,
         "providers": providers_out,
     }
