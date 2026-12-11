@@ -192,6 +192,15 @@ class JuicerDB:
                     f"UPDATE {tbl} SET {col} = ? WHERE {col} = ?",
                     (new_id, old_id),
                 )
+        for pid, new_name in (
+            (PoolId.CODEX_5H.value, "Codex 5h×7d 池 (OpenAI)"),
+            (PoolId.ANTIGRAVITY_GEMINI.value, "Antigravity Gemini 5h×7d 池 (Google)"),
+            (PoolId.ANTIGRAVITY_3P.value, "Antigravity Claude/GPT 5h×7d 池 (Google)"),
+        ):
+            self._conn.execute(
+                "UPDATE pools SET display_name = ? WHERE pool_id = ? AND (display_name LIKE '%ChatGPT Plus%' OR display_name LIKE '%Google AI Pro%')",
+                (new_name, pid),
+            )
         self._conn.commit()
 
     def _seed_pools(self) -> None:
@@ -200,7 +209,7 @@ class JuicerDB:
         defaults = [
             PoolState(
                 pool_id=PoolId.CODEX_5H,
-                display_name="Codex 5h×7d 池 (ChatGPT Plus)",
+                display_name="Codex 5h×7d 池 (OpenAI)",
                 window_type="5h",
                 window_capacity_units=100.0,
                 window_started_at=None,
@@ -212,7 +221,7 @@ class JuicerDB:
             ),
             PoolState(
                 pool_id=PoolId.ANTIGRAVITY_GEMINI,
-                display_name="Antigravity Gemini 5h×7d 池 (Google AI Pro)",
+                display_name="Antigravity Gemini 5h×7d 池 (Google)",
                 window_type="5h",
                 window_capacity_units=100.0,
                 window_started_at=None,
@@ -224,7 +233,7 @@ class JuicerDB:
             ),
             PoolState(
                 pool_id=PoolId.ANTIGRAVITY_3P,
-                display_name="Antigravity Claude/GPT 5h×7d 池 (Google AI Pro)",
+                display_name="Antigravity Claude/GPT 5h×7d 池 (Google)",
                 window_type="5h",
                 window_capacity_units=100.0,
                 window_started_at=None,

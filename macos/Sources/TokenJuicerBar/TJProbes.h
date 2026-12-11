@@ -8,6 +8,7 @@ NSString * _Nullable TJFindCodexBinary(void);
 NSString * _Nullable TJFindAgyBinary(void);
 NSString * _Nullable TJFindUvBinary(void);
 
+NSArray<NSString *> *TJLoadVisiblePoolIds(void);
 TJPoolQuota *TJProbeCodexRPC(NSTimeInterval timeout);
 NSArray<TJPoolQuota *> *TJProbeAgyCLI(NSTimeInterval timeout);
 NSArray<TJPoolQuota *> *TJProbeAllPools(void);

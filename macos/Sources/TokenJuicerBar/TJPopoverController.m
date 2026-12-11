@@ -335,7 +335,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
                                      action:@selector(onRefresh:)];
     _refreshBtn.translatesAutoresizingMaskIntoConstraints = NO;
     _refreshBtn.bordered = NO;
-    _refreshBtn.toolTip = @"立即刷新三池额度";
+    _refreshBtn.toolTip = @"立即刷新额度";
 
     for (NSView *v in @[emoji, title, _updatedLabel, _refreshBtn]) {
         [header addSubview:v];
@@ -511,8 +511,13 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
         [self view];
     }
 
-    for (NSUInteger i = 0; i < self.cards.count && i < pools.count; i++) {
-        [self.cards[i] applyQuota:pools[i]];
+    for (NSUInteger i = 0; i < self.cards.count; i++) {
+        if (i < pools.count) {
+            self.cards[i].hidden = NO;
+            [self.cards[i] applyQuota:pools[i]];
+        } else {
+            self.cards[i].hidden = YES;
+        }
     }
 
     for (NSView *sub in [self.watchesStack.arrangedSubviews copy]) {

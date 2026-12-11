@@ -50,7 +50,7 @@ def configure_stdio_utf8() -> None:
 
 configure_stdio_utf8()
 
-app = typer.Typer(help="TokenJuicer: ChatGPT Plus x Google AI Pro 本地额度监控与断点续跑调度器")
+app = typer.Typer(help="TokenJuicer: 主流 AI 订阅本地额度监控与断点续跑调度器")
 console = Console(emoji=not sys.platform.startswith("win"))
 
 
@@ -147,25 +147,25 @@ def doctor() -> None:
         desc = describe_codex_binary(str(codex_bin))
         if not codex_logged_in:
             table.add_row(
-                "codex (ChatGPT Plus)",
+                "codex (OpenAI)",
                 "[yellow]已安装未登录[/yellow]",
                 f"{desc}；未检测到有效 ~/.codex/auth.json，请打开 Codex 桌面端登录或执行 codex login",
             )
         elif not codex_in_path:
             table.add_row(
-                "codex (ChatGPT Plus)",
+                "codex (OpenAI)",
                 "[green]已就绪（内置 CLI）[/green]",
                 f"{desc}（已登录；不在系统 PATH 中，但 TokenJuicer 可直接调用）",
             )
         else:
-            table.add_row("codex (ChatGPT Plus)", "[green]已就绪[/green]", desc)
+            table.add_row("codex (OpenAI)", "[green]已就绪[/green]", desc)
     else:
         codex_hint = (
             "安装 Microsoft Store 版 Codex / ChatGPT 桌面端，或 `npm i -g @openai/codex && codex login`"
             if is_win
             else "安装 ChatGPT / Codex 桌面端，或 `npm i -g @openai/codex && codex login`"
         )
-        table.add_row("codex (ChatGPT Plus)", "[yellow]未安装[/yellow]", codex_hint)
+        table.add_row("codex (OpenAI)", "[yellow]未安装[/yellow]", codex_hint)
 
     # Antigravity local language_server (zero-CLI) & optional agy CLI
     from token_juicer.probes.antigravity_local import discover_antigravity_language_servers

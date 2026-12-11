@@ -203,8 +203,21 @@
 
     <div class="card" id="judge-settings-panel" style="display:none;margin-bottom:16px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <h3 style="margin:0">⚙️ 自主托管 · L2 裁判模型配置（严格不跨池，默认不启用高价模型）</h3>
+        <h3 style="margin:0">🎛️ 显示额度池配置（同步到 macOS 菜单栏与 Windows 托盘）</h3>
         <button type="button" class="btn-sm btn-ghost" onclick="toggleJudgeSettings()">收起</button>
+      </div>
+      <div id="cfg_visible_pools_box" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:10px">
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer"><input type="checkbox" class="cfg-pool-cb" value="codex_5h" checked style="width:auto;margin:0" /> Codex (OpenAI)</label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer"><input type="checkbox" class="cfg-pool-cb" value="antigravity_gemini" checked style="width:auto;margin:0" /> Antigravity Gemini (Google)</label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer"><input type="checkbox" class="cfg-pool-cb" value="antigravity_3p" checked style="width:auto;margin:0" /> Antigravity Claude/GPT (Google)</label>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--border)">
+        <span class="sub" style="margin:0">至少保留 1 个额度池；隐藏仅影响面板展示，不会停止已创建的续跑托管。</span>
+        <button type="button" class="btn-sm btn-green" onclick="saveDisplaySettings(this)">💾 保存显示设置</button>
+      </div>
+
+      <div style="margin-bottom:8px">
+        <h3 style="margin:0;font-size:0.95rem">⚙️ 自主托管 · L2 裁判模型配置（严格不跨池，默认不启用高价模型）</h3>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr 180px;gap:10px">
         <div>
@@ -266,8 +279,8 @@
         </div>
 
         <div class="seg-tabs">
-          <button type="button" class="seg-tab active" id="tab-codex" onclick="switchProduct('codex')">🤖 Codex (ChatGPT Plus)</button>
-          <button type="button" class="seg-tab" id="tab-antigravity" onclick="switchProduct('antigravity')">🚀 Antigravity (Google AI Pro)</button>
+          <button type="button" class="seg-tab active" id="tab-codex" onclick="switchProduct('codex')">🤖 Codex (OpenAI)</button>
+          <button type="button" class="seg-tab" id="tab-antigravity" onclick="switchProduct('antigravity')">🚀 Antigravity (Google)</button>
         </div>
 
         <div class="filter-bar">
@@ -294,9 +307,9 @@
             <div>
               <label>目标额度池</label>
               <select id="w_pool">
-                <option value="codex_5h">Codex · ChatGPT Plus</option>
-                <option value="antigravity_gemini">Antigravity · Gemini</option>
-                <option value="antigravity_3p">Antigravity · Claude / GPT</option>
+                <option value="codex_5h">Codex · OpenAI</option>
+                <option value="antigravity_gemini">Antigravity · Gemini (Google)</option>
+                <option value="antigravity_3p">Antigravity · Claude / GPT (Google)</option>
               </select>
             </div>
           </div>
@@ -372,56 +385,7 @@
       </div>
     </section>
 
-    <details class="card" style="margin-top:18px">
-      <summary style="cursor:pointer;font-weight:600;color:var(--muted)">🧪 扩展工具（多任务沙箱 · 早报预览）</summary>
-      <div class="controls" style="margin:12px 0">
-        <button class="btn-amber" onclick="runPrimer(this)">🌅 开窗点火</button>
-        <button class="btn-green" onclick="runTick(this)">⚡ 立即调度</button>
-        <button onclick="loadReport()">📰 生成查看早报</button>
-      </div>
-      <section class="grid-2" style="margin-top:10px">
-        <div class="card">
-          <h3 style="margin-top:0">🧃 快捷投喂配方</h3>
-          <form id="feed-form" onsubmit="submitTask(event)">
-            <label>选择配方</label>
-            <select id="recipe">
-              <option value="cross_review">跨模型对抗 Code Review (Antigravity Claude/GPT)</option>
-              <option value="dual_prototype">双方案并行原型 (Codex vs Antigravity Gemini)</option>
-              <option value="unit_test_gen">单测补齐 + 失败自动升级 (Gemini → Codex)</option>
-              <option value="knowledge_refinery" selected>情报与知识精炼 (Antigravity Gemini)</option>
-              <option value="custom">自定义任务</option>
-            </select>
-            <label>目标额度池（可选）</label>
-            <select id="target_pool">
-              <option value="">自动按配方路由</option>
-              <option value="codex_5h">Codex · ChatGPT Plus</option>
-              <option value="antigravity_gemini">Antigravity · Gemini</option>
-              <option value="antigravity_3p">Antigravity · Claude / GPT</option>
-            </select>
-            <label>任务标题</label>
-            <input id="title" required placeholder="例如：审查支付回调幂等性 / 精炼论文笔记" />
-            <label>任务指令</label>
-            <textarea id="prompt" required placeholder="描述具体需求或待分析要点..."></textarea>
-            <label>Git 仓库路径（代码类任务可选，隔离 Worktree 执行）</label>
-            <input id="repo_path" placeholder="/Users/.../your-repo" />
-            <label>验证命令（可选，例如 pytest）</label>
-            <input id="test_cmd" placeholder="uv run pytest" />
-            <div style="margin-top:14px">
-              <button type="submit" class="btn-green" style="width:100%">入队执行</button>
-            </div>
-          </form>
-        </div>
 
-        <div class="card">
-          <h3 style="margin-top:0">🧺 沙箱任务队列</h3>
-          <div id="tasks-list">加载中...</div>
-        </div>
-      </section>
-      <div class="card" style="margin-top:14px">
-        <h3 style="margin-top:0">📰 每日早报预览</h3>
-        <pre id="report-box">点击上方“生成查看早报”生成最新战报。</pre>
-      </div>
-    </details>
   </div>
   <div class="toast" id="toast"></div>
 
@@ -463,6 +427,7 @@
 
     let onboardingDismissed = false;
     let sidecarInfo = { alive: false, installed: false };
+    let visiblePools = ["codex_5h", "antigravity_gemini", "antigravity_3p"];
     let currentProduct = "codex";
     let scopeFilter = "all";
     let cachedSessions = [];
@@ -629,19 +594,24 @@
     }
 
     async function refresh() {
-      const [st, tk, wt, sc] = await Promise.all([
+      const [st, wt, sc] = await Promise.all([
         fetch("/api/status").then(r => r.json()),
-        fetch("/api/tasks").then(r => r.json()),
         fetch("/api/watches").then(r => r.json()),
         fetch("/api/sidecar").then(r => r.json()).catch(() => sidecarInfo),
       ]);
       sidecarInfo = sc;
-      renderOnboarding(st.pools || []);
+      if (Array.isArray(st.visible_pools) && st.visible_pools.length) {
+        visiblePools = st.visible_pools;
+      }
+      syncProductTabsVisibility();
+      const visibleSet = new Set(visiblePools);
+      const shownPools = (st.pools || []).filter(p => visibleSet.has(p.pool_id));
+      renderOnboarding(shownPools);
 
       document.getElementById("sys-meta").textContent =
         `${st.human_active ? "当前正在使用电脑（后台自动避让）" : "当前空闲（可随时执行托管）"} · 更新于 ${new Date(st.now).toLocaleTimeString()}`;
 
-      document.getElementById("pools-grid").innerHTML = (st.pools || []).map(p => {
+      document.getElementById("pools-grid").innerHTML = shownPools.map(p => {
         const fillCls = p.clamped_by_weekly ? "clamped" : (p.window_type === "daily" ? "daily" : "");
         const paceCn = PACE_LABEL[p.weekly_pace] || p.weekly_pace;
         const decCn = DECISION_LABEL[p.decision] || p.decision;
@@ -675,23 +645,6 @@
             <div class="reason">${esc(p.reason)}</div>
           </div>`;
       }).join("");
-
-      const tasks = tk.tasks || [];
-      document.getElementById("tasks-list").innerHTML = tasks.length ? tasks.map(t => `
-        <div class="task-item">
-          <div class="task-top">
-            <span class="task-title">${esc(t.title)}</span>
-            <span class="badge ${t.status === 'harvest_ready' ? 'ok' : (t.status === 'failed' ? 'stop' : 'warn')}">${esc(t.status)}</span>
-          </div>
-          <div class="task-meta">池: ${esc(POOL_LABEL[t.target_pool] || t.target_pool)}${t.branch_name ? ' · 分支: ' + esc(t.branch_name) : ''}${t.test_passed != null ? (t.test_passed ? ' · ✅ 检查通过' : ' · ❌ 检查未通过') : ''}</div>
-          ${t.output_preview ? `<pre>${esc(t.output_preview.slice(0, 420))}</pre>` : ''}
-          ${t.error_message ? `<div style="color:var(--red);font-size:0.8rem;margin-top:6px">${esc(t.error_message)}</div>` : ''}
-          ${t.status === 'harvest_ready' ? `
-            <div class="task-actions">
-              <button class="btn-sm btn-green" onclick="harvestTask('${esc(t.task_id)}')">✅ 合并成果</button>
-              <button class="btn-sm btn-red" onclick="discardTask('${esc(t.task_id)}')">🗑 丢弃清理</button>
-            </div>` : ''}
-        </div>`).join("") : '<div class="sub">队列为空，左侧投喂一个任务即可在独立沙箱中执行。</div>';
 
       cachedWatches = wt.watches || [];
       if (!editingWatchId) {
@@ -964,6 +917,21 @@
       renderSessionsList();
     }
 
+    function syncProductTabsVisibility() {
+      const vis = new Set(visiblePools);
+      const showCodex = vis.has("codex_5h");
+      const showAgy = vis.has("antigravity_gemini") || vis.has("antigravity_3p");
+      const tabCodex = document.getElementById("tab-codex");
+      const tabAgy = document.getElementById("tab-antigravity");
+      if (tabCodex) tabCodex.style.display = showCodex ? "" : "none";
+      if (tabAgy) tabAgy.style.display = showAgy ? "" : "none";
+      if (currentProduct === "codex" && !showCodex && showAgy) {
+        switchProduct("antigravity");
+      } else if (currentProduct === "antigravity" && !showAgy && showCodex) {
+        switchProduct("codex");
+      }
+    }
+
     function switchProduct(prod) {
       currentProduct = prod;
       document.getElementById("tab-codex").classList.toggle("active", prod === "codex");
@@ -972,7 +940,8 @@
         document.getElementById("w_pool").value = "codex_5h";
         document.getElementById("w_provider").value = "codex";
       } else {
-        document.getElementById("w_pool").value = "antigravity_gemini";
+        const vis = new Set(visiblePools);
+        document.getElementById("w_pool").value = (!vis.has("antigravity_gemini") && vis.has("antigravity_3p")) ? "antigravity_3p" : "antigravity_gemini";
         document.getElementById("w_provider").value = "antigravity_desktop";
       }
       loadSessions(true);
@@ -1060,11 +1029,52 @@
       renderSessionsList();
     }
 
+    async function loadDisplaySettings() {
+      try {
+        const data = await fetch("/api/settings/display").then(r => r.json());
+        if (Array.isArray(data.visible_pools) && data.visible_pools.length) {
+          visiblePools = data.visible_pools;
+        }
+        const vis = new Set(visiblePools);
+        document.querySelectorAll(".cfg-pool-cb").forEach(cb => {
+          cb.checked = vis.has(cb.value);
+        });
+      } catch (_) {}
+    }
+
+    async function saveDisplaySettings(btn) {
+      const checked = Array.from(document.querySelectorAll(".cfg-pool-cb"))
+        .filter(cb => cb.checked)
+        .map(cb => cb.value);
+      if (!checked.length) {
+        toast("请至少勾选 1 个额度池");
+        return;
+      }
+      await withBusy(btn, "保存中...", async () => {
+        const resp = await fetch("/api/settings/display", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ visible_pools: checked }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          toast(err.detail || "保存显示设置失败");
+          return;
+        }
+        const data = await resp.json();
+        visiblePools = data.visible_pools || checked;
+        syncProductTabsVisibility();
+        toast("显示设置已保存（菜单栏与托盘刷新后自动同步）");
+        refresh();
+      });
+    }
+
     function toggleJudgeSettings() {
       const panel = document.getElementById("judge-settings-panel");
       const show = panel.style.display === "none";
       panel.style.display = show ? "block" : "none";
       if (show) {
+        loadDisplaySettings();
         loadJudgeSettings();
         loadBinarySettings();
       }
@@ -1073,6 +1083,7 @@
     function openBinarySettings(target) {
       const panel = document.getElementById("judge-settings-panel");
       panel.style.display = "block";
+      loadDisplaySettings();
       loadJudgeSettings();
       loadBinarySettings();
       const el = document.getElementById(target === "agy" ? "cfg_agy_bin" : "cfg_codex_bin");
@@ -1332,38 +1343,6 @@
       refresh();
     }
 
-    async function submitTask(e) {
-      e.preventDefault();
-      const body = {
-        recipe: document.getElementById("recipe").value,
-        target_pool: document.getElementById("target_pool").value || null,
-        title: document.getElementById("title").value,
-        prompt: document.getElementById("prompt").value,
-        repo_path: document.getElementById("repo_path").value || null,
-        test_cmd: document.getElementById("test_cmd").value || null,
-      };
-      const res = await fetch("/api/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
-      toast(`已入队 ${res.created.length} 个任务`);
-      document.getElementById("feed-form").reset();
-      refresh();
-    }
-
-    async function runTick(btn) {
-      await withBusy(btn, "调度中...", async () => {
-        const res = await fetch("/api/tick", { method: "POST" }).then(r => r.json());
-        toast(`调度完成（已评估 ${res.actions.length} 个额度池）`);
-        refresh();
-      });
-    }
-
-    async function runPrimer(btn) {
-      await withBusy(btn, "点火中...", async () => {
-        await fetch("/api/primer", { method: "POST" });
-        toast("已触发 5 小时窗口开窗点火");
-        refresh();
-      });
-    }
-
     async function runProbe(btn) {
       await withBusy(btn, "同步中...", async () => {
         const res = await fetch("/api/probe", { method: "POST" }).then(r => r.json());
@@ -1371,24 +1350,6 @@
         toast(triggered ? `额度已同步，并自动触发了 ${triggered} 个续跑任务` : `额度同步完成（命中 ${res.synced} 个读数）`);
         refresh();
       });
-    }
-
-    async function harvestTask(id) {
-      const res = await fetch(`/api/tasks/${id}/harvest`, { method: "POST" }).then(r => r.json());
-      toast(res.message);
-      refresh();
-    }
-
-    async function discardTask(id) {
-      await fetch(`/api/tasks/${id}/discard`, { method: "POST" });
-      toast("已丢弃并清理");
-      refresh();
-    }
-
-    async function loadReport() {
-      const res = await fetch("/api/report").then(r => r.json());
-      document.getElementById("report-box").textContent = res.markdown;
-      toast(`早报已生成: ${res.path}`);
     }
 
     refresh();

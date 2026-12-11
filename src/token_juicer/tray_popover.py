@@ -1,4 +1,4 @@
-"""Dark floating system-tray popover UI for Windows/Linux aligned with macOS TJPopoverController."""
+"""Modern Windows 11 Fluent Dark floating system-tray popover UI with warm tangerine accents."""
 
 from __future__ import annotations
 
@@ -8,26 +8,44 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-# Palette matching TokenJuicer macOS dark popover & Web dashboard
-_BG_OUTER = "#2c3a52"
-_BG_ROOT = "#0f172a"
-_BG_CARD = "#162033"
-_BG_CARD_BORDER = "#24324a"
-_BG_TRACK = "#25334a"
-_BG_BTN = "#1e293b"
-_BG_BTN_HOVER = "#2d3d57"
-_BG_PRIMARY = "#0284c7"
-_BG_PRIMARY_HOVER = "#0369a1"
-_FG_PRIMARY = "#f1f5f9"
-_FG_SECONDARY = "#94a3b8"
-_FG_MUTED = "#64748b"
-_COLOR_GREEN = "#34d399"
-_COLOR_AMBER = "#fbbf24"
-_COLOR_RED = "#f87171"
-_COLOR_PILL_BG = "#233046"
-_COLOR_WARN_BG = "#3b2f16"
-_COLOR_OK_BG = "#12352c"
-_COLOR_ERR_BG = "#3c1d24"
+# Warm Obsidian & Tangerine palette (aligned with the orange-yellow TokenJuicer brand icon)
+_BG_OUTER = "#2d3140"
+_BG_ROOT = "#14151a"
+_BG_CARD = "#1c1e26"
+_BG_CARD_SUB = "#181a22"
+_BG_CARD_BORDER = "#2a2d3a"
+_BG_DIVIDER = "#232633"
+_BG_TRACK = "#272a37"
+
+_BG_BTN = "#232633"
+_BG_BTN_HOVER = "#2e3244"
+_BG_BTN_BORDER = "#333749"
+
+_ACCENT = "#f59e0b"         # Warm tangerine-gold (橘黄色主色)
+_ACCENT_HOVER = "#fbbf24"
+_ACCENT_FG = "#14151a"
+
+_FG_PRIMARY = "#f4f4f6"
+_FG_SECONDARY = "#9ca3af"
+_FG_MUTED = "#6b7280"
+
+_COLOR_GREEN = "#22c55e"
+_COLOR_AMBER = "#f59e0b"
+_COLOR_RED = "#ef4444"
+
+_PILL_NEUTRAL_BG = "#252836"
+_PILL_OK_BG = "#142e23"
+_PILL_WARN_BG = "#332611"
+_PILL_ERR_BG = "#36181e"
+
+_SOURCE_LABELS: dict[str, str] = {
+    "codex_rpc": "RPC",
+    "codex_cli": "CLI",
+    "antigravity_local": "本地探针",
+    "antigravity_api": "本地 API",
+    "agy_cli": "agy CLI",
+    "local": "本地估算",
+}
 
 
 def _enable_windows_dpi_awareness() -> None:
@@ -40,6 +58,28 @@ def _enable_windows_dpi_awareness() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
         except Exception:
             pass
+
+
+def _apply_windows_dwm_style(root: Any) -> None:
+    """Apply Windows 11 native DWM rounded corners, dark frame, and subtle border."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+        if not hwnd:
+            return
+        dwmapi = ctypes.windll.dwmapi
+        # DWMWA_USE_IMMERSIVE_DARK_MODE (20) = 1
+        dark = ctypes.c_int(1)
+        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+        # DWMWA_WINDOW_CORNER_PREFERENCE (33) = DWMWCP_ROUND (2)
+        pref = ctypes.c_int(2)
+        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        # DWMWA_BORDER_COLOR (34) = #2d3140 in COLORREF (0x00BBGGRR)
+        border = ctypes.c_uint32(0x0040312D)
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border), ctypes.sizeof(border))
+    except Exception:
+        pass
 
 
 def _get_work_area(root: Any) -> tuple[int, int, int, int]:
@@ -75,10 +115,379 @@ def _pct_color(pct: Optional[float]) -> str:
     return _COLOR_GREEN
 
 
-class _ProgressBar:
-    """Rounded pill progress bar rendered on a Tkinter Canvas (HiDPI auto-resizing)."""
+def _draw_rounded_rect(
+    canvas: Any,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    radius: float,
+    *,
+    fill: str,
+    outline: str = "",
+    width: float = 1.0,
+) -> int:
+    """Draw a smooth rounded rectangle on a Tkinter Canvas."""
+    r = max(0.0, min(float(radius), (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    pts = [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+    return canvas.create_polygon(
+        pts,
+        smooth=True,
+        splinesteps=24,
+        fill=fill,
+        outline=outline,
+        width=width if outline else 0,
+    )
 
-    def __init__(self, parent: Any, width: int = 314, height: int = 6) -> None:
+
+class _RoundedCard:
+    """Canvas-backed rounded card container with 1px hairline border and auto-sizing."""
+
+    def __init__(
+        self,
+        parent: Any,
+        *,
+        bg: str = _BG_CARD,
+        parent_bg: str = _BG_ROOT,
+        border: str = _BG_CARD_BORDER,
+        radius: int = 12,
+        pad_x: int = 12,
+        pad_y: int = 10,
+    ) -> None:
+        import tkinter as tk
+
+        self._bg = bg
+        self._border = border
+        self._radius = radius
+        self._pad_x = pad_x
+        self._pad_y = pad_y
+        self._w = 340
+        self._h = 80
+
+        self.canvas = tk.Canvas(
+            parent,
+            bg=parent_bg,
+            highlightthickness=0,
+            bd=0,
+            height=self._h,
+        )
+        self.frame = tk.Frame(self.canvas, bg=bg)
+        self._win_id = self.canvas.create_window(
+            pad_x,
+            pad_y,
+            window=self.frame,
+            anchor="nw",
+        )
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
+        self.frame.bind("<Configure>", self._on_inner_resize)
+
+    def _on_canvas_resize(self, event: Any) -> None:
+        w = int(getattr(event, "width", 0) or 0)
+        if w >= 60:
+            self._w = w
+            inner_w = max(40, w - self._pad_x * 2)
+            self.canvas.itemconfigure(self._win_id, width=inner_w)
+            self._redraw()
+
+    def _on_inner_resize(self, event: Any) -> None:
+        h = int(getattr(event, "height", 0) or 0)
+        if h >= 10:
+            total_h = h + self._pad_y * 2
+            if total_h != self._h:
+                self._h = total_h
+                self.canvas.configure(height=total_h)
+            self._redraw()
+
+    def _redraw(self) -> None:
+        c = self.canvas
+        c.delete("card_bg")
+        w, h = self._w, self._h
+        if w < 10 or h < 10:
+            return
+        item = _draw_rounded_rect(
+            c,
+            1,
+            1,
+            w - 1,
+            h - 1,
+            self._radius,
+            fill=self._bg,
+            outline=self._border,
+            width=1,
+        )
+        c.addtag_withtag("card_bg", item)
+        c.tag_lower("card_bg")
+
+
+class _RoundedBadge:
+    """Compact rounded status/source pill rendered cleanly on a Tkinter Canvas."""
+
+    def __init__(
+        self,
+        parent: Any,
+        font_family: str,
+        *,
+        parent_bg: str = _BG_CARD,
+        font_size: int = 8,
+        bold: bool = False,
+        height: int = 20,
+        pad_x: int = 8,
+    ) -> None:
+        import tkinter as tk
+        import tkinter.font as tkfont
+
+        self._font = (font_family, font_size, "bold" if bold else "normal")
+        self._tk_font = tkfont.Font(family=font_family, size=font_size, weight="bold" if bold else "normal")
+        self._h = height
+        self._pad_x = pad_x
+        self._text = ""
+        self._bg = _PILL_NEUTRAL_BG
+        self._fg = _FG_SECONDARY
+        self._w = 40
+
+        self.canvas = tk.Canvas(
+            parent,
+            width=self._w,
+            height=self._h,
+            bg=parent_bg,
+            highlightthickness=0,
+            bd=0,
+        )
+
+    def configure_pill(self, text: str, bg: str, fg: str) -> None:
+        self._text = text
+        self._bg = bg
+        self._fg = fg
+        if not text:
+            self._w = 1
+            self.canvas.configure(width=1)
+            self.canvas.delete("all")
+            return
+        tw = self._tk_font.measure(text)
+        self._w = max(28, tw + self._pad_x * 2)
+        self.canvas.configure(width=self._w)
+        c = self.canvas
+        c.delete("all")
+        _draw_rounded_rect(c, 0, 0, self._w, self._h, self._h / 2.0, fill=self._bg)
+        c.create_text(
+            self._w / 2.0,
+            self._h / 2.0,
+            text=self._text,
+            fill=self._fg,
+            font=self._font,
+            anchor="center",
+        )
+
+
+class _RoundedButton:
+    """Smooth Canvas-backed rounded button with hover states."""
+
+    def __init__(
+        self,
+        parent: Any,
+        text: str,
+        command: Callable[[], None],
+        font_family: str,
+        *,
+        parent_bg: str = _BG_ROOT,
+        variant: str = "secondary",  # "primary" | "secondary" | "ghost" | "ok"
+        font_size: int = 9,
+        height: int = 30,
+        pad_x: int = 12,
+        radius: int = 8,
+    ) -> None:
+        import tkinter as tk
+        import tkinter.font as tkfont
+
+        self._text = text
+        self._command = command
+        self._variant = variant
+        self._parent_bg = parent_bg
+        self._h = height
+        self._r = radius
+        self._hovered = False
+
+        bold = variant in ("primary", "ok")
+        self._font = (font_family, font_size, "bold" if bold else "normal")
+        tk_font = tkfont.Font(family=font_family, size=font_size, weight="bold" if bold else "normal")
+        self._w = max(height + 8, tk_font.measure(text) + pad_x * 2)
+
+        self.canvas = tk.Canvas(
+            parent,
+            width=self._w,
+            height=self._h,
+            bg=parent_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.canvas.bind("<Enter>", self._on_enter)
+        self.canvas.bind("<Leave>", self._on_leave)
+        self.canvas.bind("<Button-1>", self._on_click)
+        self._draw()
+
+    def _colors(self) -> tuple[str, str, str]:
+        if self._variant == "primary":
+            return (_ACCENT_HOVER if self._hovered else _ACCENT), "", _ACCENT_FG
+        if self._variant == "ok":
+            return ("#1b3f2f" if self._hovered else _PILL_OK_BG), "", _COLOR_GREEN
+        if self._variant == "ghost":
+            if self._hovered:
+                return _BG_BTN, "", _FG_PRIMARY
+            return self._parent_bg, "", _FG_SECONDARY
+        return (_BG_BTN_HOVER if self._hovered else _BG_BTN), _BG_BTN_BORDER, _FG_PRIMARY
+
+    def _draw(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        fill, outline, fg = self._colors()
+        _draw_rounded_rect(
+            c,
+            1 if outline else 0,
+            1 if outline else 0,
+            self._w - (1 if outline else 0),
+            self._h - (1 if outline else 0),
+            self._r,
+            fill=fill,
+            outline=outline,
+            width=1,
+        )
+        c.create_text(
+            self._w / 2.0,
+            self._h / 2.0,
+            text=self._text,
+            fill=fg,
+            font=self._font,
+            anchor="center",
+        )
+
+    def _on_enter(self, _e: Any) -> None:
+        self._hovered = True
+        self._draw()
+
+    def _on_leave(self, _e: Any) -> None:
+        self._hovered = False
+        self._draw()
+
+    def pack(self, **kwargs: Any) -> None:
+        self.canvas.pack(**kwargs)
+
+    def _on_click(self, _e: Any) -> None:
+        self._command()
+
+
+class _SegmentedControl:
+    """Rounded segmented pill bar for refresh interval selection."""
+
+    def __init__(
+        self,
+        parent: Any,
+        options: list[tuple[int, str]],
+        font_family: str,
+        *,
+        on_select: Callable[[int], None],
+        initial: int = 180,
+    ) -> None:
+        import tkinter as tk
+
+        self._options = options
+        self._on_select = on_select
+        self._selected = initial
+        self._hover_idx: Optional[int] = None
+        self._font = (font_family, 8)
+        self._font_bold = (font_family, 8, "bold")
+        self._seg_w = 42
+        self._h = 26
+        self._w = self._seg_w * len(options) + 6
+
+        self.canvas = tk.Canvas(
+            parent,
+            width=self._w,
+            height=self._h,
+            bg=_BG_ROOT,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<Leave>", self._on_leave)
+        self.canvas.bind("<Button-1>", self._on_click)
+        self._draw()
+
+    def _index_at(self, x: int) -> Optional[int]:
+        idx = (x - 3) // self._seg_w
+        if 0 <= idx < len(self._options):
+            return int(idx)
+        return None
+
+    def set_value(self, value: int) -> None:
+        self._selected = value
+        self._draw()
+
+    def _draw(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        _draw_rounded_rect(
+            c, 1, 1, self._w - 1, self._h - 1, 8, fill=_BG_CARD, outline=_BG_CARD_BORDER, width=1
+        )
+        for i, (val, label) in enumerate(self._options):
+            x1 = 3 + i * self._seg_w
+            x2 = x1 + self._seg_w
+            is_sel = val == self._selected
+            if is_sel:
+                _draw_rounded_rect(c, x1, 3, x2, self._h - 3, 6, fill=_ACCENT)
+                fg, font = _ACCENT_FG, self._font_bold
+            elif self._hover_idx == i:
+                _draw_rounded_rect(c, x1, 3, x2, self._h - 3, 6, fill=_BG_BTN)
+                fg, font = _FG_PRIMARY, self._font
+            else:
+                fg, font = _FG_SECONDARY, self._font
+            c.create_text(
+                (x1 + x2) / 2.0,
+                self._h / 2.0,
+                text=label,
+                fill=fg,
+                font=font,
+                anchor="center",
+            )
+
+    def _on_motion(self, event: Any) -> None:
+        idx = self._index_at(int(getattr(event, "x", -1)))
+        if idx != self._hover_idx:
+            self._hover_idx = idx
+            self._draw()
+
+    def _on_leave(self, _event: Any) -> None:
+        if self._hover_idx is not None:
+            self._hover_idx = None
+            self._draw()
+
+    def _on_click(self, event: Any) -> None:
+        idx = self._index_at(int(getattr(event, "x", -1)))
+        if idx is not None:
+            val = self._options[idx][0]
+            self._selected = val
+            self._draw()
+            self._on_select(val)
+
+
+class _ProgressBar:
+    """Rounded capsule progress bar rendered on a Tkinter Canvas (HiDPI auto-resizing)."""
+
+    def __init__(self, parent: Any, width: int = 316, height: int = 7) -> None:
         import tkinter as tk
 
         self._w = width
@@ -111,25 +520,23 @@ class _ProgressBar:
         c = self.canvas
         c.delete("all")
         w, h = self._w, self._h
-        fraction = self._fraction
-        color = self._color
         r = h / 2.0
         # Track
         c.create_oval(0, 0, h, h, fill=_BG_TRACK, outline="")
         c.create_oval(w - h, 0, w, h, fill=_BG_TRACK, outline="")
         c.create_rectangle(r, 0, w - r, h, fill=_BG_TRACK, outline="")
         # Fill
-        clamped = max(0.0, min(1.0, float(fraction)))
+        clamped = max(0.0, min(1.0, float(self._fraction)))
         if clamped > 0.0:
             fw = max(h, int(round(w * clamped)))
-            c.create_oval(0, 0, h, h, fill=color, outline="")
-            c.create_oval(fw - h, 0, fw, h, fill=color, outline="")
+            c.create_oval(0, 0, h, h, fill=self._color, outline="")
+            c.create_oval(fw - h, 0, fw, h, fill=self._color, outline="")
             if fw > h:
-                c.create_rectangle(r, 0, fw - r, h, fill=color, outline="")
+                c.create_rectangle(r, 0, fw - r, h, fill=self._color, outline="")
 
 
 class _ToggleSwitch:
-    """macOS-style pill toggle switch rendered on a Tkinter Canvas."""
+    """Warm tangerine-accented pill toggle switch rendered on a Tkinter Canvas."""
 
     def __init__(
         self,
@@ -141,8 +548,8 @@ class _ToggleSwitch:
 
         self._state = bool(initial)
         self._on_toggle = on_toggle
-        self._w = 34
-        self._h = 18
+        self._w = 36
+        self._h = 20
         self.canvas = tk.Canvas(
             parent,
             width=self._w,
@@ -159,12 +566,12 @@ class _ToggleSwitch:
         c = self.canvas
         c.delete("all")
         w, h = self._w, self._h
-        bg = _BG_PRIMARY if self._state else "#334155"
+        bg = _ACCENT if self._state else "#2e3242"
         r = h / 2.0
         c.create_oval(0, 0, h, h, fill=bg, outline="")
         c.create_oval(w - h, 0, w, h, fill=bg, outline="")
         c.create_rectangle(r, 0, w - r, h, fill=bg, outline="")
-        pad = 2
+        pad = 3
         d = h - pad * 2
         kx = (w - pad - d) if self._state else pad
         c.create_oval(kx, pad, kx + d, pad + d, fill="#ffffff", outline="")
@@ -181,17 +588,25 @@ class _ToggleSwitch:
 
 
 class _PoolCard:
-    """Single quota pool card matching macOS TJPoolCardView."""
+    """Rounded quota pool card with clean typography and capsule progress meters."""
 
     def __init__(self, parent: Any, font_family: str) -> None:
         import tkinter as tk
 
-        self.outer = tk.Frame(parent, bg=_BG_CARD_BORDER, padx=1, pady=1)
-        self.frame = tk.Frame(self.outer, bg=_BG_CARD, padx=10, pady=8)
-        self.frame.pack(fill="both", expand=True)
+        self.card = _RoundedCard(
+            parent,
+            bg=_BG_CARD,
+            parent_bg=_BG_ROOT,
+            border=_BG_CARD_BORDER,
+            radius=12,
+            pad_x=12,
+            pad_y=10,
+        )
+        self.outer = self.card.canvas
+        frame = self.card.frame
 
         # Header row: Title + Subtitle (left) | Source pill + Status pill (right)
-        top = tk.Frame(self.frame, bg=_BG_CARD)
+        top = tk.Frame(frame, bg=_BG_CARD)
         top.pack(fill="x")
 
         left = tk.Frame(top, bg=_BG_CARD)
@@ -209,38 +624,26 @@ class _PoolCard:
             left,
             text="",
             bg=_BG_CARD,
-            fg=_FG_SECONDARY,
+            fg=_FG_MUTED,
             font=(font_family, 8),
             anchor="w",
         )
-        self.sub_lbl.pack(side="left", padx=(5, 0))
+        self.sub_lbl.pack(side="left", padx=(6, 0))
 
         right = tk.Frame(top, bg=_BG_CARD)
         right.pack(side="right")
-        self.source_pill = tk.Label(
-            right,
-            text="",
-            bg=_COLOR_PILL_BG,
-            fg=_FG_SECONDARY,
-            font=(font_family, 8),
-            padx=5,
-            pady=1,
+        self.source_pill = _RoundedBadge(
+            right, font_family, parent_bg=_BG_CARD, font_size=7, bold=False, height=19, pad_x=7
         )
-        self.source_pill.pack(side="left", padx=(0, 4))
-        self.status_pill = tk.Label(
-            right,
-            text="",
-            bg=_COLOR_OK_BG,
-            fg=_COLOR_GREEN,
-            font=(font_family, 8, "bold"),
-            padx=5,
-            pady=1,
+        self.source_pill.canvas.pack(side="left", padx=(0, 5))
+        self.status_pill = _RoundedBadge(
+            right, font_family, parent_bg=_BG_CARD, font_size=7, bold=True, height=19, pad_x=7
         )
-        self.status_pill.pack(side="left")
+        self.status_pill.canvas.pack(side="left")
 
         # 5h row
-        r5 = tk.Frame(self.frame, bg=_BG_CARD)
-        r5.pack(fill="x", pady=(6, 2))
+        r5 = tk.Frame(frame, bg=_BG_CARD)
+        r5.pack(fill="x", pady=(8, 3))
         tk.Label(
             r5,
             text="5h 窗口",
@@ -252,7 +655,7 @@ class _PoolCard:
             r5,
             text="· 未开窗",
             bg=_BG_CARD,
-            fg=_FG_SECONDARY,
+            fg=_FG_MUTED,
             font=(font_family, 8),
         )
         self.five_reset_lbl.pack(side="right")
@@ -263,14 +666,14 @@ class _PoolCard:
             fg=_FG_PRIMARY,
             font=(font_family, 9, "bold"),
         )
-        self.five_pct_lbl.pack(side="right", padx=(0, 3))
+        self.five_pct_lbl.pack(side="right", padx=(0, 4))
 
-        self.five_bar = _ProgressBar(self.frame, width=316, height=6)
+        self.five_bar = _ProgressBar(frame, width=320, height=7)
         self.five_bar.canvas.pack(fill="x")
 
         # 7d row
-        r7 = tk.Frame(self.frame, bg=_BG_CARD)
-        r7.pack(fill="x", pady=(5, 2))
+        r7 = tk.Frame(frame, bg=_BG_CARD)
+        r7.pack(fill="x", pady=(7, 3))
         tk.Label(
             r7,
             text="7d 周限",
@@ -282,7 +685,7 @@ class _PoolCard:
             r7,
             text="· 未开窗",
             bg=_BG_CARD,
-            fg=_FG_SECONDARY,
+            fg=_FG_MUTED,
             font=(font_family, 8),
         )
         self.week_reset_lbl.pack(side="right")
@@ -293,9 +696,9 @@ class _PoolCard:
             fg=_FG_PRIMARY,
             font=(font_family, 9, "bold"),
         )
-        self.week_pct_lbl.pack(side="right", padx=(0, 3))
+        self.week_pct_lbl.pack(side="right", padx=(0, 4))
 
-        self.week_bar = _ProgressBar(self.frame, width=316, height=6)
+        self.week_bar = _ProgressBar(frame, width=320, height=7)
         self.week_bar.canvas.pack(fill="x")
 
     def apply(self, data: dict[str, Any]) -> None:
@@ -303,25 +706,22 @@ class _PoolCard:
         self.sub_lbl.config(text=str(data.get("subtitle") or ""))
 
         is_local = bool(data.get("is_local_estimate"))
-        src_text = "本地估算" if is_local else str(data.get("source_label") or "")
-        self.source_pill.config(
-            text=src_text,
-            bg=_COLOR_WARN_BG if is_local else _COLOR_PILL_BG,
-            fg=_COLOR_AMBER if is_local else _FG_SECONDARY,
+        raw_src = str(data.get("source_label") or "")
+        src_text = "本地估算" if is_local else _SOURCE_LABELS.get(raw_src, raw_src)
+        self.source_pill.configure_pill(
+            src_text,
+            _PILL_WARN_BG if is_local else _PILL_NEUTRAL_BG,
+            _COLOR_AMBER if is_local else _FG_SECONDARY,
         )
 
         st_level = str(data.get("status_level") or "ok")
         if st_level == "stop":
-            st_bg, st_fg = _COLOR_ERR_BG, _COLOR_RED
+            st_bg, st_fg = _PILL_ERR_BG, _COLOR_RED
         elif st_level == "warn":
-            st_bg, st_fg = _COLOR_WARN_BG, _COLOR_AMBER
+            st_bg, st_fg = _PILL_WARN_BG, _COLOR_AMBER
         else:
-            st_bg, st_fg = _COLOR_OK_BG, _COLOR_GREEN
-        self.status_pill.config(
-            text=str(data.get("status_label") or ""),
-            bg=st_bg,
-            fg=st_fg,
-        )
+            st_bg, st_fg = _PILL_OK_BG, _COLOR_GREEN
+        self.status_pill.configure_pill(str(data.get("status_label") or ""), st_bg, st_fg)
 
         five_pct = data.get("five_pct")
         self.five_pct_lbl.config(
@@ -345,9 +745,9 @@ class _PoolCard:
 
 
 class TrayPopover:
-    """Floating dark popover panel aligned with macOS TJPopoverController."""
+    """Floating Windows 11 dark popover panel with warm tangerine brand styling."""
 
-    WIDTH = 364
+    WIDTH = 376
 
     def __init__(
         self,
@@ -382,9 +782,11 @@ class TrayPopover:
         self._visible = False
         self._closed = False
         self._modal_open = False
+        self._dwm_applied = False
         self._hide_after_id: Optional[str] = None
         self._last_hidden_at: float = 0.0
         self._current_interval = 180
+        self._logo_photo: Any = None
 
         self.root = tk.Tk()
         self.root.title("TokenJuicer")
@@ -399,60 +801,33 @@ class TrayPopover:
 
         self._build_ui()
 
-    def _make_btn(
-        self,
-        parent: Any,
-        text: str,
-        command: Callable[[], None],
-        *,
-        primary: bool = False,
-        ghost: bool = False,
-        padx: int = 9,
-        pady: int = 4,
-        font_size: int = 9,
-    ) -> Any:
+    def _build_logo(self, parent: Any) -> Any:
         tk = self._tk
-        bg = _BG_PRIMARY if primary else (_BG_ROOT if ghost else _BG_BTN)
-        hover = _BG_PRIMARY_HOVER if primary else _BG_BTN_HOVER
-        fg = "#ffffff" if primary else (_FG_SECONDARY if ghost else _FG_PRIMARY)
-        btn = tk.Label(
-            parent,
-            text=text,
-            bg=bg,
-            fg=fg,
-            font=(self._font, font_size, "bold" if primary else "normal"),
-            padx=padx,
-            pady=pady,
-            cursor="hand2",
-        )
-        btn.bind("<Enter>", lambda _e: btn.config(bg=hover, fg="#ffffff" if primary else _FG_PRIMARY))
-        btn.bind("<Leave>", lambda _e: btn.config(bg=bg, fg=fg))
-        btn.bind("<Button-1>", lambda _e: command())
-        return btn
+        try:
+            from PIL import ImageTk
+            from token_juicer.tray import _render_juice_icon
 
-    def _draw_logo(self, parent: Any) -> Any:
-        tk = self._tk
-        c = tk.Canvas(parent, width=22, height=22, bg=_BG_ROOT, highlightthickness=0, bd=0)
-        # Straw
-        c.create_line(12, 10, 16, 3, 19, 3, fill=_FG_PRIMARY, width=1.8, capstyle="round")
-        # Glass bowl
-        c.create_polygon(4, 6, 18, 6, 11, 14, outline=_FG_PRIMARY, fill="", width=1.6)
-        # Liquid fill
-        c.create_polygon(7, 9, 15, 9, 11, 13, fill="#f59e0b", outline="")
-        # Stem & base
-        c.create_line(11, 14, 11, 19, fill=_FG_PRIMARY, width=1.6)
-        c.create_line(7, 19, 15, 19, fill=_FG_PRIMARY, width=1.6)
-        return c
+            pil_img = _render_juice_icon(avg_pct=85.0, size=28)
+            self._logo_photo = ImageTk.PhotoImage(pil_img)
+            return tk.Label(parent, image=self._logo_photo, bg=_BG_ROOT, bd=0, highlightthickness=0)
+        except Exception:
+            c = tk.Canvas(parent, width=28, height=28, bg=_BG_ROOT, highlightthickness=0, bd=0)
+            _draw_rounded_rect(c, 1, 1, 27, 27, 7, fill=_ACCENT)
+            c.create_line(15, 13, 19, 6, 22, 6, fill="#ffffff", width=1.8, capstyle="round")
+            c.create_polygon(8, 9, 20, 9, 14, 17, outline="#ffffff", fill="#fde68a", width=1.6)
+            c.create_line(14, 17, 14, 22, fill="#ffffff", width=1.8)
+            c.create_line(10, 22, 18, 22, fill="#ffffff", width=1.8)
+            return c
 
     def _build_ui(self) -> None:
         tk = self._tk
-        body = tk.Frame(self.root, bg=_BG_ROOT, padx=12, pady=11)
+        body = tk.Frame(self.root, bg=_BG_ROOT, padx=14, pady=13)
         body.pack(fill="both", expand=True, padx=1, pady=1)
 
         # 1. Header
         header = tk.Frame(body, bg=_BG_ROOT)
         header.pack(fill="x")
-        self._draw_logo(header).pack(side="left", padx=(0, 7))
+        self._build_logo(header).pack(side="left", padx=(0, 9))
 
         title_col = tk.Frame(header, bg=_BG_ROOT)
         title_col.pack(side="left", fill="x", expand=True)
@@ -468,43 +843,61 @@ class TrayPopover:
             title_col,
             text="正在同步...",
             bg=_BG_ROOT,
-            fg=_FG_SECONDARY,
+            fg=_FG_MUTED,
             font=(self._font, 8),
             anchor="w",
         )
         self.updated_lbl.pack(anchor="w")
 
-        self.refresh_btn = self._make_btn(
-            header, "刷新", self._trigger_refresh, padx=8, pady=3, font_size=8
+        self.refresh_btn = _RoundedButton(
+            header,
+            "刷新",
+            self._trigger_refresh,
+            self._font,
+            parent_bg=_BG_ROOT,
+            variant="secondary",
+            font_size=8,
+            height=26,
+            pad_x=11,
+            radius=7,
         )
-        self.refresh_btn.pack(side="right")
+        self.refresh_btn.canvas.pack(side="right", pady=(2, 0))
 
         # Divider 1
-        tk.Frame(body, bg=_BG_CARD_BORDER, height=1).pack(fill="x", pady=(8, 8))
+        tk.Frame(body, bg=_BG_DIVIDER, height=1).pack(fill="x", pady=(10, 10))
 
-        # 2. 3 Pool Cards
+        # 2. Quota Pool Cards container (dynamically shows 1..3 visible pools)
+        self.cards_container = tk.Frame(body, bg=_BG_ROOT)
+        self.cards_container.pack(fill="x")
         self.cards: list[_PoolCard] = []
         for idx in range(3):
-            card = _PoolCard(body, self._font)
-            card.outer.pack(fill="x", pady=(0, 7 if idx < 2 else 0))
+            card = _PoolCard(self.cards_container, self._font)
+            card.outer.pack(fill="x", pady=(0, 8 if idx < 2 else 0))
             self.cards.append(card)
 
-        # 3. Active Watches Box
-        watch_outer = tk.Frame(body, bg=_BG_CARD_BORDER, padx=1, pady=1)
-        watch_outer.pack(fill="x", pady=(8, 0))
-        watch_box = tk.Frame(watch_outer, bg="#131c2e", padx=9, pady=7)
-        watch_box.pack(fill="both", expand=True)
+        # 3. Active Watches Card
+        watch_card = _RoundedCard(
+            body,
+            bg=_BG_CARD_SUB,
+            parent_bg=_BG_ROOT,
+            border=_BG_CARD_BORDER,
+            radius=12,
+            pad_x=12,
+            pad_y=9,
+        )
+        watch_card.canvas.pack(fill="x", pady=(9, 0))
+        watch_box = watch_card.frame
 
         tk.Label(
             watch_box,
             text="续跑托管",
-            bg="#131c2e",
+            bg=_BG_CARD_SUB,
             fg=_FG_PRIMARY,
             font=(self._font, 9, "bold"),
             anchor="w",
         ).pack(anchor="w", pady=(0, 4))
 
-        self.watches_frame = tk.Frame(watch_box, bg="#131c2e")
+        self.watches_frame = tk.Frame(watch_box, bg=_BG_CARD_SUB)
         self.watches_frame.pack(fill="x")
 
         # 4. Action banner (optional status feedback)
@@ -515,18 +908,17 @@ class TrayPopover:
             fg=_COLOR_AMBER,
             font=(self._font, 8),
             anchor="w",
-            wraplength=self.WIDTH - 28,
+            wraplength=self.WIDTH - 32,
             justify="left",
         )
 
         # Divider 2
-        self._div2 = tk.Frame(body, bg=_BG_CARD_BORDER, height=1)
-        self._div2.pack(fill="x", pady=(9, 7))
+        self._div2 = tk.Frame(body, bg=_BG_DIVIDER, height=1)
+        self._div2.pack(fill="x", pady=(10, 9))
 
         # 5. Settings rows
-        # Row 1: Refresh interval pills
         row_int = tk.Frame(body, bg=_BG_ROOT)
-        row_int.pack(fill="x", pady=(0, 6))
+        row_int.pack(fill="x", pady=(0, 8))
         tk.Label(
             row_int,
             text="自动刷新",
@@ -535,27 +927,17 @@ class TrayPopover:
             font=(self._font, 9),
         ).pack(side="left")
 
-        pill_bar = tk.Frame(row_int, bg=_BG_ROOT)
-        pill_bar.pack(side="right")
-        self._interval_btns: dict[int, Any] = {}
-        for sec, label in ((60, "1分"), (180, "3分"), (300, "5分"), (900, "15分")):
-            lbl = tk.Label(
-                pill_bar,
-                text=label,
-                bg=_BG_BTN,
-                fg=_FG_SECONDARY,
-                font=(self._font, 8),
-                padx=6,
-                pady=2,
-                cursor="hand2",
-            )
-            lbl.pack(side="left", padx=(3, 0))
-            lbl.bind("<Button-1>", lambda _e, s=sec: self._select_interval(s))
-            self._interval_btns[sec] = lbl
+        self.interval_seg = _SegmentedControl(
+            row_int,
+            [(60, "1分"), (180, "3分"), (300, "5分"), (900, "15分")],
+            self._font,
+            on_select=self._select_interval,
+            initial=self._current_interval,
+        )
+        self.interval_seg.canvas.pack(side="right")
 
-        # Row 2: Launch at login
         row_launch = tk.Frame(body, bg=_BG_ROOT)
-        row_launch.pack(fill="x", pady=(0, 6))
+        row_launch.pack(fill="x", pady=(0, 8))
         tk.Label(
             row_launch,
             text="登录时自动启动",
@@ -568,7 +950,6 @@ class TrayPopover:
         )
         self.launch_switch.canvas.pack(side="right")
 
-        # Row 3: Keep awake
         row_awake = tk.Frame(body, bg=_BG_ROOT)
         row_awake.pack(fill="x")
         tk.Label(
@@ -584,34 +965,66 @@ class TrayPopover:
         self.awake_switch.canvas.pack(side="right")
 
         # Divider 3
-        tk.Frame(body, bg=_BG_CARD_BORDER, height=1).pack(fill="x", pady=(8, 8))
+        tk.Frame(body, bg=_BG_DIVIDER, height=1).pack(fill="x", pady=(10, 10))
 
-        # 6. Footer bar
+        # 6. Footer action bar
         footer = tk.Frame(body, bg=_BG_ROOT)
         footer.pack(fill="x")
-        self._make_btn(
-            footer, "会话续跑台", self._handle_open_web, primary=True, padx=10, pady=4
+
+        _RoundedButton(
+            footer,
+            "会话续跑台",
+            self._handle_open_web,
+            self._font,
+            parent_bg=_BG_ROOT,
+            variant="primary",
+            font_size=9,
+            height=30,
+            pad_x=13,
+            radius=8,
         ).pack(side="left")
-        self._make_btn(
-            footer, "检查续跑", self._trigger_watch_tick, padx=9, pady=4
-        ).pack(side="left", padx=(6, 0))
-        self._make_btn(
-            footer, "退出", self._handle_quit, ghost=True, padx=7, pady=4
+
+        _RoundedButton(
+            footer,
+            "检查续跑",
+            self._trigger_watch_tick,
+            self._font,
+            parent_bg=_BG_ROOT,
+            variant="secondary",
+            font_size=9,
+            height=30,
+            pad_x=11,
+            radius=8,
+        ).pack(side="left", padx=(7, 0))
+
+        _RoundedButton(
+            footer,
+            "退出",
+            self._handle_quit,
+            self._font,
+            parent_bg=_BG_ROOT,
+            variant="ghost",
+            font_size=8,
+            height=28,
+            pad_x=9,
+            radius=7,
         ).pack(side="right")
-        self._make_btn(
-            footer, "更新", self._trigger_check_updates, ghost=True, padx=7, pady=4
+
+        _RoundedButton(
+            footer,
+            "更新",
+            self._trigger_check_updates,
+            self._font,
+            parent_bg=_BG_ROOT,
+            variant="ghost",
+            font_size=8,
+            height=28,
+            pad_x=9,
+            radius=7,
         ).pack(side="right", padx=(0, 2))
 
-    def _update_interval_pills(self, selected: int) -> None:
-        self._current_interval = selected
-        for sec, lbl in self._interval_btns.items():
-            if sec == selected:
-                lbl.config(bg=_BG_PRIMARY, fg="#ffffff")
-            else:
-                lbl.config(bg=_BG_BTN, fg=_FG_SECONDARY)
-
     def _select_interval(self, seconds: int) -> None:
-        self._update_interval_pills(seconds)
+        self._current_interval = seconds
         self._on_change_interval(seconds)
         self.show_banner(f"已将自动刷新间隔调整为 {seconds // 60} 分钟")
 
@@ -652,7 +1065,7 @@ class TrayPopover:
         threading.Thread(target=_worker, daemon=True).start()
 
     def _trigger_refresh(self) -> None:
-        self._run_async(self._on_refresh, "正在刷新三池额度...")
+        self._run_async(self._on_refresh, "正在刷新额度...")
 
     def _trigger_watch_tick(self) -> None:
         self._run_async(self._on_run_tick, "正在检查续跑托管...")
@@ -679,7 +1092,7 @@ class TrayPopover:
         if message:
             self.banner_lbl.config(text=message)
             if not self.banner_lbl.winfo_ismapped():
-                self.banner_lbl.pack(fill="x", pady=(6, 0), before=self._div2)
+                self.banner_lbl.pack(fill="x", pady=(7, 0), before=self._div2)
         else:
             if self.banner_lbl.winfo_ismapped():
                 self.banner_lbl.pack_forget()
@@ -736,9 +1149,14 @@ class TrayPopover:
             self.updated_lbl.config(text=f"更新于 {updated}")
 
         pools = snapshot.get("pools") or []
+        visible_count = min(len(pools), len(self.cards))
         for idx, card in enumerate(self.cards):
-            if idx < len(pools):
+            if idx < visible_count:
                 card.apply(pools[idx])
+                card.outer.pack_forget()
+                card.outer.pack(fill="x", pady=(0, 8 if idx < visible_count - 1 else 0))
+            else:
+                card.outer.pack_forget()
 
         # Rebuild watches list
         for child in self.watches_frame.winfo_children():
@@ -747,55 +1165,55 @@ class TrayPopover:
         watches = snapshot.get("watches") or []
         if watches:
             for w in watches[:4]:
-                row = tk.Frame(self.watches_frame, bg="#131c2e")
-                row.pack(fill="x", pady=(0, 3))
+                row = tk.Frame(self.watches_frame, bg=_BG_CARD_SUB)
+                row.pack(fill="x", pady=(0, 4))
                 tk.Label(
                     row,
                     text=str(w.get("display_line") or ""),
-                    bg="#131c2e",
+                    bg=_BG_CARD_SUB,
                     fg=_FG_PRIMARY,
                     font=(self._font, 8),
                     anchor="w",
                 ).pack(side="left", fill="x", expand=True)
                 wid = str(w.get("watch_id") or "")
                 if wid:
-                    p_btn = tk.Label(
+                    _RoundedButton(
                         row,
-                        text="暂停",
-                        bg=_BG_BTN,
-                        fg=_FG_SECONDARY,
-                        font=(self._font, 7),
-                        padx=5,
-                        pady=1,
-                        cursor="hand2",
-                    )
-                    p_btn.pack(side="right", padx=(3, 0))
-                    p_btn.bind("<Button-1>", lambda _e, x=wid: self._trigger_pause_watch(x))
-
-                    r_btn = tk.Label(
+                        "暂停",
+                        lambda x=wid: self._trigger_pause_watch(x),
+                        self._font,
+                        parent_bg=_BG_CARD_SUB,
+                        variant="secondary",
+                        font_size=7,
+                        height=20,
+                        pad_x=7,
+                        radius=6,
+                    ).pack(side="right", padx=(4, 0))
+                    _RoundedButton(
                         row,
-                        text="续跑",
-                        bg=_COLOR_OK_BG,
-                        fg=_COLOR_GREEN,
-                        font=(self._font, 7, "bold"),
-                        padx=5,
-                        pady=1,
-                        cursor="hand2",
-                    )
-                    r_btn.pack(side="right")
-                    r_btn.bind("<Button-1>", lambda _e, x=wid: self._trigger_run_watch(x))
+                        "续跑",
+                        lambda x=wid: self._trigger_run_watch(x),
+                        self._font,
+                        parent_bg=_BG_CARD_SUB,
+                        variant="ok",
+                        font_size=7,
+                        height=20,
+                        pad_x=7,
+                        radius=6,
+                    ).pack(side="right")
         else:
             tk.Label(
                 self.watches_frame,
                 text="暂无托管续跑会话（点击下方打开会话续跑台）",
-                bg="#131c2e",
+                bg=_BG_CARD_SUB,
                 fg=_FG_MUTED,
                 font=(self._font, 8),
                 anchor="w",
             ).pack(anchor="w")
 
         if "refresh_interval" in snapshot:
-            self._update_interval_pills(int(snapshot["refresh_interval"]))
+            self._current_interval = int(snapshot["refresh_interval"])
+            self.interval_seg.set_value(self._current_interval)
         if "auto_start" in snapshot:
             self.launch_switch.set_state(bool(snapshot["auto_start"]))
         if "keep_awake" in snapshot:
@@ -817,7 +1235,7 @@ class TrayPopover:
     def _reposition(self) -> None:
         self.root.update_idletasks()
         w = max(self.WIDTH, int(self.root.winfo_reqwidth()))
-        h = max(320, int(self.root.winfo_reqheight()))
+        h = max(360, int(self.root.winfo_reqheight()))
         _l, _t, right, bottom = _get_work_area(self.root)
         x = max(8, right - w - 12)
         y = max(8, bottom - h - 10)
@@ -829,6 +1247,9 @@ class TrayPopover:
         self._cancel_pending_hide()
         self._reposition()
         self.root.deiconify()
+        if not self._dwm_applied:
+            _apply_windows_dwm_style(self.root)
+            self._dwm_applied = True
         self.root.lift()
         self.root.focus_force()
         self._visible = True

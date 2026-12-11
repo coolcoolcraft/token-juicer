@@ -9,15 +9,15 @@
     if ([poolId isEqualToString:@"codex_5h"]) {
         q.shortLabel = @"C";
         q.displayName = @"Codex";
-        q.subtitle = @"ChatGPT Plus";
+        q.subtitle = @"OpenAI";
     } else if ([poolId isEqualToString:@"antigravity_gemini"]) {
         q.shortLabel = @"G";
         q.displayName = @"Antigravity Gemini";
-        q.subtitle = @"Google AI Pro";
+        q.subtitle = @"Google";
     } else {
         q.shortLabel = @"3P";
         q.displayName = @"Antigravity Claude/GPT";
-        q.subtitle = @"Google AI Pro";
+        q.subtitle = @"Google";
     }
     return q;
 }

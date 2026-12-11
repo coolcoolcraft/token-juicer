@@ -51,9 +51,9 @@ def _fmt_countdown(seconds: Optional[int], five_hour: bool) -> str:
 
 
 _POOL_CARD_META: dict[PoolId, tuple[str, str]] = {
-    PoolId.CODEX_5H: ("Codex", "ChatGPT Plus"),
-    PoolId.ANTIGRAVITY_GEMINI: ("Antigravity Gemini", "Google AI Pro"),
-    PoolId.ANTIGRAVITY_3P: ("Antigravity Claude/GPT", "Google AI Pro"),
+    PoolId.CODEX_5H: ("Codex", "OpenAI"),
+    PoolId.ANTIGRAVITY_GEMINI: ("Antigravity Gemini", "Google"),
+    PoolId.ANTIGRAVITY_3P: ("Antigravity Claude/GPT", "Google"),
 }
 
 _WATCH_STATUS_SHORT: dict[str, str] = {
@@ -109,7 +109,13 @@ class TrayController:
         return f"http://127.0.0.1:{self.port}"
 
     def _build_snapshot_locked(self, action_message: Optional[str] = None) -> dict[str, Any]:
-        evals = self.engine.evaluate_all_pools()
+        try:
+            fresh_cfg = JuicerConfig.load(self.config.home_dir)
+            self.config.visible_pools = fresh_cfg.visible_pools
+        except Exception:
+            pass
+        visible_set = set(self.config.effective_visible_pools())
+        evals = [ev for ev in self.engine.evaluate_all_pools() if ev.pool_id in visible_set]
         pools = {p.pool_id: p for p in self.engine.db.list_pools()}
         lines: list[str] = []
         pool_cards: list[dict[str, Any]] = []
@@ -353,42 +359,117 @@ class TrayController:
             self.keep_awake = False
 
 
-def _render_juice_icon(avg_pct: Optional[float] = None):
-    """Render a crisp 64x64 tray icon whose liquid fill reflects average remaining quota."""
+def _render_juice_icon(avg_pct: Optional[float] = None, size: int = 64):
+    """Render a crisp antialiased orange-yellow (橘黄色) tray/app icon via 4x supersampling."""
     from PIL import Image, ImageDraw
 
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    fg = (241, 245, 249, 255)
-    frac = 0.65 if avg_pct is None else max(0.0, min(1.0, float(avg_pct) / 100.0))
-    if avg_pct is not None and avg_pct <= 20.0:
-        accent = (248, 113, 113, 255)
-    elif avg_pct is not None and avg_pct <= 50.0:
-        accent = (251, 191, 36, 255)
-    else:
-        accent = (52, 211, 153, 255)
+    scale = 4
+    s = max(64, int(size) * scale)
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
 
-    # Straw
-    draw.line([(34, 28), (46, 8), (54, 8)], fill=fg, width=4)
-    # Glass bowl outline
-    cx, apex_y, rim_y, half_rim = 31, 41, 16, 20
-    draw.polygon(
-        [(cx - half_rim, rim_y), (cx + half_rim, rim_y), (cx, apex_y)],
-        outline=fg,
-        width=4,
+    # 1. Warm tangerine-gold vertical gradient rounded-square badge
+    pad = int(round(s * 0.05))
+    radius = int(round(s * 0.24))
+    grad = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(grad)
+    top_rgb = (255, 184, 51)     # #ffb833 warm golden-amber top
+    mid_rgb = (249, 132, 22)     # #f98416 vivid tangerine mid
+    bot_rgb = (234, 88, 12)      # #ea580c rich orange bottom
+    span = max(1, (s - 2 * pad))
+    for y in range(pad, s - pad):
+        t = (y - pad) / span
+        if t < 0.55:
+            u = t / 0.55
+            r = int(round(top_rgb[0] + (mid_rgb[0] - top_rgb[0]) * u))
+            g = int(round(top_rgb[1] + (mid_rgb[1] - top_rgb[1]) * u))
+            b = int(round(top_rgb[2] + (mid_rgb[2] - top_rgb[2]) * u))
+        else:
+            u = (t - 0.55) / 0.45
+            r = int(round(mid_rgb[0] + (bot_rgb[0] - mid_rgb[0]) * u))
+            g = int(round(mid_rgb[1] + (bot_rgb[1] - mid_rgb[1]) * u))
+            b = int(round(mid_rgb[2] + (bot_rgb[2] - mid_rgb[2]) * u))
+        gdraw.line([(pad, y), (s - pad, y)], fill=(r, g, b, 255))
+
+    mask = Image.new("L", (s, s), 0)
+    mdraw = ImageDraw.Draw(mask)
+    mdraw.rounded_rectangle(
+        [pad, pad, s - pad, s - pad],
+        radius=radius,
+        fill=255,
     )
-    # Dynamic liquid level
-    fill_frac = 0.35 + 0.52 * frac
+    img.paste(grad, (0, 0), mask)
+
+    draw = ImageDraw.Draw(img)
+    # Subtle warm rim highlight
+    draw.rounded_rectangle(
+        [pad + scale, pad + scale, s - pad - scale, s - pad - scale],
+        radius=max(4, radius - scale),
+        outline=(255, 236, 179, 95),
+        width=max(2, int(round(s * 0.015))),
+    )
+
+    # 2. Crisp white cocktail/juice glass emblem centered on the orange-yellow badge
+    fg = (255, 255, 255, 255)
+    liquid_fill = (255, 237, 179, 235)  # warm luminous citrus cream inside the glass
+    sw = max(4, int(round(s * 0.068)))
+
+    cx = int(round(s * 0.49))
+    rim_y = int(round(s * 0.30))
+    apex_y = int(round(s * 0.62))
+    half_rim = int(round(s * 0.26))
+    base_y = int(round(s * 0.80))
+    base_half = int(round(s * 0.145))
+
+    # Straw (drawn behind bowl rim)
+    straw_x0 = cx + int(round(s * 0.03))
+    straw_y0 = int(round(s * 0.45))
+    straw_x1 = cx + int(round(s * 0.16))
+    straw_y1 = int(round(s * 0.19))
+    straw_x2 = cx + int(round(s * 0.26))
+    draw.line(
+        [(straw_x0, straw_y0), (straw_x1, straw_y1), (straw_x2, straw_y1)],
+        fill=fg,
+        width=max(3, int(round(sw * 0.85))),
+        joint="curve",
+    )
+
+    # Dynamic liquid fill level inside the glass triangle
+    frac = 0.72 if avg_pct is None else max(0.0, min(1.0, float(avg_pct) / 100.0))
+    fill_frac = 0.42 + 0.44 * frac
     liq_y = int(round(apex_y - (apex_y - rim_y) * fill_frac))
-    half_liq = max(4, int(round(half_rim * fill_frac)) - 3)
+    half_liq = max(4, int(round(half_rim * fill_frac)) - int(round(sw * 0.55)))
     draw.polygon(
-        [(cx - half_liq, liq_y), (cx + half_liq, liq_y), (cx, apex_y - 3)],
-        fill=accent,
+        [(cx - half_liq, liq_y), (cx + half_liq, liq_y), (cx, apex_y - int(round(sw * 0.45)))],
+        fill=liquid_fill,
     )
+
+    # Glass bowl crisp outline (closed V + rim with rounded line joins)
+    bowl_pts = [
+        (cx - half_rim, rim_y),
+        (cx + half_rim, rim_y),
+        (cx, apex_y),
+        (cx - half_rim, rim_y),
+    ]
+    draw.line(bowl_pts, fill=fg, width=sw, joint="curve")
     # Stem & base
-    draw.line([(cx, apex_y), (cx, 56)], fill=fg, width=4)
-    draw.line([(cx - 11, 56), (cx + 11, 56)], fill=fg, width=4)
-    return img
+    draw.line([(cx, apex_y), (cx, base_y)], fill=fg, width=sw)
+    draw.line([(cx - base_half, base_y), (cx + base_half, base_y)], fill=fg, width=sw)
+    # Round caps on base ends
+    cap_r = sw // 2
+    for bx in (cx - base_half, cx + base_half):
+        draw.ellipse([bx - cap_r, base_y - cap_r, bx + cap_r, base_y + cap_r], fill=fg)
+
+    # 3. Low-quota coral-red indicator dot (keeps brand icon orange-yellow)
+    if avg_pct is not None and avg_pct <= 20.0:
+        dot_r = int(round(s * 0.115))
+        ring_r = int(round(s * 0.145))
+        dx = s - pad - ring_r + int(round(s * 0.02))
+        dy = pad + ring_r - int(round(s * 0.02))
+        draw.ellipse([dx - ring_r, dy - ring_r, dx + ring_r, dy + ring_r], fill=(20, 21, 26, 255))
+        draw.ellipse([dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r], fill=(239, 68, 68, 255))
+
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    return img.resize((int(size), int(size)), resample)
 
 
 def run_tray(

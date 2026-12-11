@@ -8,6 +8,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -72,11 +73,35 @@ def build_macos() -> Path:
     return out
 
 
+def _generate_windows_ico() -> Optional[Path]:
+    """Generate a multi-size orange-yellow TokenJuicer.ico for the Windows executable."""
+    try:
+        sys.path.insert(0, str(SRC))
+        from token_juicer.tray import _render_juice_icon
+
+        BUILD.mkdir(parents=True, exist_ok=True)
+        ico_path = BUILD / "TokenJuicer.ico"
+        img = _render_juice_icon(avg_pct=85.0, size=256)
+        img.save(
+            ico_path,
+            format="ICO",
+            sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+        )
+        print(f"[OK] Generated Windows app icon: {ico_path}", flush=True)
+        return ico_path
+    except Exception as exc:
+        print(f"[WARN] Skipping Windows icon generation: {exc}", flush=True)
+        return None
+
+
 def build_windows() -> Path:
     bundle_dir = DIST / "TokenJuicer"
     if bundle_dir.exists():
         shutil.rmtree(bundle_dir)
     bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    ico_path = _generate_windows_ico()
+    icon_args = ["--icon", str(ico_path)] if ico_path and ico_path.is_file() else []
 
     # 1. CLI executable: juicer.exe
     cli_cmd = _common_pyinstaller_args() + [
@@ -85,6 +110,7 @@ def build_windows() -> Path:
         "juicer",
         "--distpath",
         str(bundle_dir),
+        *icon_args,
         str(SRC / "token_juicer" / "cli.py"),
     ]
     _run(cli_cmd)
@@ -97,10 +123,13 @@ def build_windows() -> Path:
         "TokenJuicer",
         "--distpath",
         str(bundle_dir),
+        *icon_args,
         "--hidden-import",
         "pystray._win32",
         "--hidden-import",
         "tkinter",
+        "--hidden-import",
+        "PIL.ImageTk",
         "--hidden-import",
         "token_juicer.tray_popover",
         str(SRC / "token_juicer" / "tray_entry.py"),

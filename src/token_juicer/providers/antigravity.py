@@ -1,4 +1,4 @@
-"""Google Antigravity (Google AI Pro) provider plugin."""
+"""Google Antigravity provider plugin."""
 
 from __future__ import annotations
 
@@ -136,7 +136,7 @@ def parse_antigravity_metadata_state(meta: Optional[dict]) -> SessionRunState:
 
 class AntigravityProvider(ProviderPlugin):
     provider_id = "antigravity"
-    display_name = "Antigravity (Google AI Pro)"
+    display_name = "Antigravity (Google)"
     capabilities = frozenset(
         {"probe", "sessions", "execute", "resume_lockscreen", "ssh_remote", "sidecar", "inspect", "judge"}
     )
@@ -146,7 +146,7 @@ class AntigravityProvider(ProviderPlugin):
             PoolSpec(
                 pool_id=PoolId.ANTIGRAVITY_GEMINI,
                 provider=self.provider_id,
-                display_name="Antigravity Gemini 5h×7d 池 (Google AI Pro)",
+                display_name="Antigravity Gemini 5h×7d 池 (Google)",
                 window_type="5h",
                 window_capacity_units=100.0,
                 weekly_capacity_units=700.0,
@@ -157,7 +157,7 @@ class AntigravityProvider(ProviderPlugin):
             PoolSpec(
                 pool_id=PoolId.ANTIGRAVITY_3P,
                 provider=self.provider_id,
-                display_name="Antigravity Claude/GPT 5h×7d 池 (Google AI Pro)",
+                display_name="Antigravity Claude/GPT 5h×7d 池 (Google)",
                 window_type="5h",
                 window_capacity_units=100.0,
                 weekly_capacity_units=700.0,

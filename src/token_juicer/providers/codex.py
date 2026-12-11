@@ -1,4 +1,4 @@
-"""OpenAI Codex (ChatGPT Plus) provider plugin."""
+"""OpenAI Codex provider plugin."""
 
 from __future__ import annotations
 
@@ -214,7 +214,7 @@ def parse_codex_thread_snapshot(
 
 class CodexProvider(ProviderPlugin):
     provider_id = "codex"
-    display_name = "Codex (ChatGPT Plus)"
+    display_name = "Codex (OpenAI)"
     capabilities = frozenset(
         {"probe", "sessions", "execute", "resume_lockscreen", "ssh_remote", "inspect", "judge"}
     )
@@ -224,7 +224,7 @@ class CodexProvider(ProviderPlugin):
             PoolSpec(
                 pool_id=PoolId.CODEX_5H,
                 provider=self.provider_id,
-                display_name="Codex 5h×7d 池 (ChatGPT Plus)",
+                display_name="Codex 5h×7d 池 (OpenAI)",
                 window_type="5h",
                 window_capacity_units=100.0,
                 weekly_capacity_units=700.0,
@@ -342,7 +342,7 @@ class CodexProvider(ProviderPlugin):
         codex_bin = find_codex_binary()
         return [
             (
-                "codex (ChatGPT Plus)",
+                "codex (OpenAI)",
                 describe_codex_binary(codex_bin) if codex_bin else None,
                 "安装 ChatGPT/Codex 桌面端，或 `npm i -g @openai/codex && codex login`",
                 True,

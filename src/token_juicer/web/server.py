@@ -111,6 +111,10 @@ class UpdateBinarySettingsRequest(BaseModel):
     agy_bin: Optional[str] = None
 
 
+class UpdateDisplaySettingsRequest(BaseModel):
+    visible_pools: list[str]
+
+
 class InstallSidecarRequest(BaseModel):
     ssh_host: Optional[str] = None
 
@@ -161,7 +165,7 @@ def create_app(
             if worker is not None:
                 worker.join(timeout=2.0)
 
-    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.7", lifespan=_lifespan)
+    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.8", lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -204,6 +208,7 @@ def create_app(
             "now": now.isoformat(),
             "dry_run": engine.dry_run,
             "human_active": human_active,
+            "visible_pools": [p.value for p in engine.config.effective_visible_pools()],
             "pools": pool_cards,
         }
 
@@ -460,6 +465,30 @@ def create_app(
             setattr(engine.config, attr, str(candidate))
         engine.config.save_binary_paths()
         return _binary_settings_payload()
+
+    def _display_settings_payload() -> dict:
+        return {
+            "visible_pools": [p.value for p in engine.config.effective_visible_pools()],
+            "all_pools": [
+                {"pool_id": PoolId.CODEX_5H.value, "label": "Codex (OpenAI)"},
+                {"pool_id": PoolId.ANTIGRAVITY_GEMINI.value, "label": "Antigravity Gemini (Google)"},
+                {"pool_id": PoolId.ANTIGRAVITY_3P.value, "label": "Antigravity Claude/GPT (Google)"},
+            ],
+        }
+
+    @app.get("/api/settings/display")
+    def get_display_settings() -> dict:
+        return _display_settings_payload()
+
+    @app.patch("/api/settings/display")
+    def update_display_settings(req: UpdateDisplaySettingsRequest) -> dict:
+        valid_ids = {p.value for p in PoolId}
+        cleaned = [str(x).strip() for x in req.visible_pools if str(x).strip() in valid_ids]
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="至少保留 1 个显示的额度池")
+        engine.config.visible_pools = cleaned
+        engine.config.save_display_settings()
+        return _display_settings_payload()
 
     @app.get("/api/watches")
     def list_watches() -> dict:

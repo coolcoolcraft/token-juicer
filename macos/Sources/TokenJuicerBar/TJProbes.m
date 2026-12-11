@@ -953,7 +953,50 @@ static NSArray<TJPoolQuota *> * _Nullable TJProbeAntigravityLocal(NSTimeInterval
     return bestFallback;
 }
 
+NSArray<NSString *> *TJLoadVisiblePoolIds(void) {
+    NSArray<NSString *> *allIds = @[@"codex_5h", @"antigravity_gemini", @"antigravity_3p"];
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *homeDir = env[@"TOKEN_JUICER_HOME"];
+    NSString *cfgPath = (homeDir.length > 0)
+        ? [[homeDir stringByExpandingTildeInPath] stringByAppendingPathComponent:@"config.toml"]
+        : [NSHomeDirectory() stringByAppendingPathComponent:@".token_juicer/config.toml"];
+    NSString *content = [NSString stringWithContentsOfFile:cfgPath encoding:NSUTF8StringEncoding error:nil];
+    if (content.length == 0) return allIds;
+
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    for (NSString *rawLine in [content componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:ws];
+        if (line.length == 0 || [line hasPrefix:@"#"] || [line hasPrefix:@"["]) continue;
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:ws];
+        if (![k isEqualToString:@"visible_pools"]) continue;
+        NSString *val = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:ws];
+        if (![val hasPrefix:@"["]) return allIds;
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"\"([^\"]+)\"|'([^']+)'" options:0 error:nil];
+        NSMutableSet<NSString *> *wanted = [NSMutableSet set];
+        for (NSTextCheckingResult *m in [re matchesInString:val options:0 range:NSMakeRange(0, val.length)]) {
+            NSRange r1 = [m rangeAtIndex:1];
+            NSRange r2 = [m rangeAtIndex:2];
+            NSString *token = nil;
+            if (r1.location != NSNotFound) token = [val substringWithRange:r1];
+            else if (r2.location != NSNotFound) token = [val substringWithRange:r2];
+            if (token.length > 0) [wanted addObject:token];
+        }
+        NSMutableArray<NSString *> *filtered = [NSMutableArray array];
+        for (NSString *pid in allIds) {
+            if ([wanted containsObject:pid]) [filtered addObject:pid];
+        }
+        return filtered.count > 0 ? filtered : allIds;
+    }
+    return allIds;
+}
+
 NSArray<TJPoolQuota *> *TJProbeAllPools(void) {
+    NSArray<NSString *> *visibleIds = TJLoadVisiblePoolIds();
+    BOOL needCodex = [visibleIds containsObject:@"codex_5h"];
+    BOOL needAgy = [visibleIds containsObject:@"antigravity_gemini"] || [visibleIds containsObject:@"antigravity_3p"];
+
     dispatch_group_t group = dispatch_group_create();
     __block TJPoolQuota *codexQ = [TJPoolQuota placeholderForPoolId:@"codex_5h"];
     __block NSArray<TJPoolQuota *> *agyQs = @[
@@ -961,35 +1004,49 @@ NSArray<TJPoolQuota *> *TJProbeAllPools(void) {
         [TJPoolQuota placeholderForPoolId:@"antigravity_3p"],
     ];
 
-    dispatch_group_enter(group);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        codexQ = TJProbeCodexRPC(10.0);
-        dispatch_group_leave(group);
-    });
+    if (needCodex) {
+        dispatch_group_enter(group);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            codexQ = TJProbeCodexRPC(10.0);
+            dispatch_group_leave(group);
+        });
+    }
 
-    dispatch_group_enter(group);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSArray<TJPoolQuota *> *localQs = TJProbeAntigravityLocal(2.5);
-        BOOL localHasWeekly = (localQs.count == 2 &&
-                               localQs[0].weeklyRemainingPct != nil &&
-                               localQs[1].weeklyRemainingPct != nil);
-        if (localHasWeekly) {
-            agyQs = localQs;
-        } else {
-            NSArray<TJPoolQuota *> *cliQs = TJProbeAgyCLI(18.0);
-            BOOL cliOk = (cliQs.count == 2 &&
-                          (cliQs[0].fiveHourRemainingPct != nil || cliQs[0].weeklyRemainingPct != nil ||
-                           cliQs[1].fiveHourRemainingPct != nil || cliQs[1].weeklyRemainingPct != nil));
-            agyQs = (cliOk || !localQs) ? cliQs : localQs;
-        }
-        dispatch_group_leave(group);
-    });
+    if (needAgy) {
+        dispatch_group_enter(group);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSArray<TJPoolQuota *> *localQs = TJProbeAntigravityLocal(2.5);
+            BOOL localHasWeekly = (localQs.count == 2 &&
+                                   localQs[0].weeklyRemainingPct != nil &&
+                                   localQs[1].weeklyRemainingPct != nil);
+            if (localHasWeekly) {
+                agyQs = localQs;
+            } else {
+                NSArray<TJPoolQuota *> *cliQs = TJProbeAgyCLI(18.0);
+                BOOL cliOk = (cliQs.count == 2 &&
+                              (cliQs[0].fiveHourRemainingPct != nil || cliQs[0].weeklyRemainingPct != nil ||
+                               cliQs[1].fiveHourRemainingPct != nil || cliQs[1].weeklyRemainingPct != nil));
+                agyQs = (cliOk || !localQs) ? cliQs : localQs;
+            }
+            dispatch_group_leave(group);
+        });
+    }
 
     dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
 
     TJPoolQuota *gemQ = agyQs.count > 0 ? agyQs[0] : [TJPoolQuota placeholderForPoolId:@"antigravity_gemini"];
     TJPoolQuota *p3Q = agyQs.count > 1 ? agyQs[1] : [TJPoolQuota placeholderForPoolId:@"antigravity_3p"];
-    return @[codexQ, gemQ, p3Q];
+    NSDictionary<NSString *, TJPoolQuota *> *byId = @{
+        @"codex_5h": codexQ,
+        @"antigravity_gemini": gemQ,
+        @"antigravity_3p": p3Q,
+    };
+    NSMutableArray<TJPoolQuota *> *out = [NSMutableArray array];
+    for (NSString *pid in visibleIds) {
+        TJPoolQuota *q = byId[pid];
+        if (q) [out addObject:q];
+    }
+    return out;
 }
 
 NSArray<TJWatchSummary *> *TJLoadActiveWatches(void) {

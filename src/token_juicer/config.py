@@ -41,6 +41,7 @@ class JuicerConfig(BaseModel):
     judge_confidence_threshold: float = 0.85
     codex_bin: str | None = None
     agy_bin: str | None = None
+    visible_pools: list[str] = Field(default_factory=list)
 
     @property
     def db_path(self) -> Path:
@@ -71,6 +72,17 @@ class JuicerConfig(BaseModel):
     def get_pool_spec(self, pool_id):
         return self.pool_specs()[pool_id]
 
+    def effective_visible_pools(self) -> list:
+        """Return ordered list of PoolIds to display (empty config means all pools)."""
+        from token_juicer.models import PoolId
+
+        all_pools = [PoolId.CODEX_5H, PoolId.ANTIGRAVITY_GEMINI, PoolId.ANTIGRAVITY_3P]
+        if not self.visible_pools:
+            return all_pools
+        wanted = {str(x).strip() for x in self.visible_pools if str(x).strip()}
+        filtered = [p for p in all_pools if p.value in wanted]
+        return filtered or all_pools
+
     @classmethod
     def load(cls, home_dir: Path | None = None) -> "JuicerConfig":
         base = home_dir.expanduser().resolve() if home_dir else default_home_dir()
@@ -98,7 +110,7 @@ class JuicerConfig(BaseModel):
                 raw = tomllib.load(f)
 
         for key, val in updates.items():
-            if val is None or val == "":
+            if val is None or val == "" or val == []:
                 raw.pop(key, None)
             else:
                 raw[key] = val
@@ -112,6 +124,14 @@ class JuicerConfig(BaseModel):
             elif isinstance(v, str):
                 escaped = v.replace("\\", "\\\\").replace('"', '\\"')
                 lines.append(f'{k} = "{escaped}"')
+            elif isinstance(v, list):
+                items = []
+                for elem in v:
+                    if isinstance(elem, str):
+                        esc_e = elem.replace("\\", "\\\\").replace('"', '\\"')
+                        items.append(f'"{esc_e}"')
+                if items:
+                    lines.append(f"{k} = [{', '.join(items)}]")
         cfg_file.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         return cfg_file
 
@@ -133,3 +153,13 @@ class JuicerConfig(BaseModel):
                 "agy_bin": self.agy_bin,
             }
         )
+
+    def save_display_settings(self) -> Path:
+        """Persist visible_pools preference into config.toml (all enabled -> omit key)."""
+        from token_juicer.models import PoolId
+
+        all_ids = [PoolId.CODEX_5H.value, PoolId.ANTIGRAVITY_GEMINI.value, PoolId.ANTIGRAVITY_3P.value]
+        eff = [p.value for p in self.effective_visible_pools()]
+        stored = [] if eff == all_ids else eff
+        self.visible_pools = stored
+        return self._write_toml_updates({"visible_pools": stored})
