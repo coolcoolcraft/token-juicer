@@ -161,7 +161,7 @@ def create_app(
             if worker is not None:
                 worker.join(timeout=2.0)
 
-    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.5", lifespan=_lifespan)
+    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.6", lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
