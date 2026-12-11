@@ -9,6 +9,7 @@ NSImage *TJRenderMenuBarMeterIcon(NSArray<TJPoolQuota *> *pools);
 - (void)popoverDidRequestRefresh;
 - (void)popoverDidChangeDisplayMode:(TJDisplayMode)mode;
 - (void)popoverDidChangeRefreshInterval:(NSInteger)seconds;
+- (void)popoverDidChangeLanguage:(NSString *)languageSetting;
 - (void)popoverDidToggleLaunchAtLogin:(BOOL)enabled;
 - (void)popoverDidToggleKeepAwake:(BOOL)enabled;
 - (void)popoverDidRequestOpenWeb;
@@ -31,6 +32,7 @@ NSImage *TJRenderMenuBarMeterIcon(NSArray<TJPoolQuota *> *pools);
       actionMessage:(nullable NSString *)actionMessage
         displayMode:(TJDisplayMode)displayMode
     refreshInterval:(NSInteger)refreshInterval
+    languageSetting:(NSString *)languageSetting
       launchAtLogin:(BOOL)launchAtLogin;
 
 @end

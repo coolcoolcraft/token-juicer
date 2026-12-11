@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from token_juicer.config import JuicerConfig
 from token_juicer.db import JuicerDB
+from token_juicer.i18n import t
 from token_juicer.models import PoolId, PoolState
 
 LITELLM_PRICING_URL = (
@@ -538,7 +539,7 @@ class BillingCycleWindow:
 
 
 def compute_billing_cycle(
-    now: datetime, billing_day: Optional[int]
+    now: datetime, billing_day: Optional[int], *, lang: str = "zh"
 ) -> BillingCycleWindow:
     """Compute the active billing cycle [start, end) from an optional renewal day (1..31).
 
@@ -550,7 +551,7 @@ def compute_billing_cycle(
         return BillingCycleWindow(
             start=start,
             end=local_now,
-            label="近 30 天",
+            label=t("usage.last_30d", lang),
             is_custom_cycle=False,
             days_remaining=None,
         )
@@ -577,7 +578,14 @@ def compute_billing_cycle(
 
     rem_secs = max(0.0, (end - local_now).total_seconds())
     days_rem = max(0, int((rem_secs + 86399) // 86400))
-    label = f"本周期 {start.month}/{start.day}–{end.month}/{end.day}"
+    label = t(
+        "usage.cycle_range",
+        lang,
+        sm=start.month,
+        sd=start.day,
+        em=end.month,
+        ed=end.day,
+    )
     return BillingCycleWindow(
         start=start,
         end=end,
@@ -1051,10 +1059,11 @@ def build_usage_report(
             pricing_catalog=catalog,
         )
 
+    lang = config.effective_language()
     pools_by_id = {p.pool_id: p for p in db.list_pools()}
     cycles = {
-        "codex": compute_billing_cycle(ts_now, config.codex_billing_day),
-        "antigravity": compute_billing_cycle(ts_now, config.antigravity_billing_day),
+        "codex": compute_billing_cycle(ts_now, config.codex_billing_day, lang=lang),
+        "antigravity": compute_billing_cycle(ts_now, config.antigravity_billing_day, lang=lang),
     }
 
     pool_provider_map = {
@@ -1088,8 +1097,8 @@ def build_usage_report(
         pools_out[pid.value] = {
             "pool_id": pid.value,
             "provider": provider_id,
-            "window_5h": _build_window_bucket(rows_5h, start=w5_start, end=w5_end, label="5h 窗口"),
-            "window_7d": _build_window_bucket(rows_7d, start=w7_start, end=w7_end, label="7d 周限"),
+            "window_5h": _build_window_bucket(rows_5h, start=w5_start, end=w5_end, label=t("usage.win_5h", lang)),
+            "window_7d": _build_window_bucket(rows_7d, start=w7_start, end=w7_end, label=t("usage.win_7d", lang)),
             "cycle": _build_window_bucket(rows_cyc, start=cyc.start, end=cyc.end, label=cyc.label),
         }
 

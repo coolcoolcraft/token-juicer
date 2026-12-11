@@ -8,6 +8,11 @@ typedef NS_ENUM(NSInteger, TJDisplayMode) {
     TJDisplayModeCompactText = 2,
 };
 
+NSString *TJLoadLanguageSetting(void);
+BOOL TJSaveLanguageSetting(NSString *langSetting);
+NSString *TJEffectiveLanguage(void);
+NSString *TJLoc(NSString *key);
+
 @interface TJPoolQuota : NSObject
 
 @property (nonatomic, copy) NSString *poolId;

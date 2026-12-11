@@ -15,6 +15,7 @@ import typer
 
 from token_juicer.config import JuicerConfig
 from token_juicer.engine import JuicerEngine
+from token_juicer.i18n import normalize_language_setting, t
 from token_juicer.models import PoolId, WatchStatus
 from token_juicer.platform import PlatformAdapter, get_platform
 from token_juicer.usage import (
@@ -27,6 +28,8 @@ from token_juicer.usage import (
 def _format_tray_usage_line(
     pool_usage: Optional[dict[str, Any]],
     provider_usage: Optional[dict[str, Any]],
+    *,
+    lang: str = "zh",
 ) -> str:
     if not pool_usage:
         return ""
@@ -45,9 +48,9 @@ def _format_tray_usage_line(
         )
     if provider_usage and provider_usage.get("payback_ratio") is not None:
         if provider_usage.get("is_paid_back"):
-            parts.append(f"已回本 {float(provider_usage['payback_ratio']):.1f}×")
+            parts.append(t("usage.paid_back_ratio", lang, ratio=float(provider_usage["payback_ratio"])))
         else:
-            parts.append(f"回本 {float(provider_usage.get('payback_pct') or 0.0):.0f}%")
+            parts.append(t("usage.payback_pct", lang, pct=float(provider_usage.get("payback_pct") or 0.0)))
     return " · ".join(parts)
 
 
@@ -68,18 +71,18 @@ def _configure_tray_logger(home_dir: Path) -> logging.Logger:
     return logger
 
 
-def _fmt_countdown(seconds: Optional[int], five_hour: bool) -> str:
+def _fmt_countdown(seconds: Optional[int], five_hour: bool, *, lang: str = "zh") -> str:
     if seconds is None:
-        return "未开窗"
+        return t("tray.not_started", lang)
     if seconds <= 0:
-        return "即将重置"
+        return t("tray.resetting_soon", lang)
     if five_hour or seconds < 86400:
         h, rem = divmod(int(seconds), 3600)
         m = rem // 60
-        return f"{h}h {m:02d}m 后重置"
+        return t("tray.reset_hm", lang, h=h, m=m)
     d, rem = divmod(int(seconds), 86400)
     h = rem // 3600
-    return f"{d}d {h}h 后重置"
+    return t("tray.reset_dh", lang, d=d, h=h)
 
 
 _POOL_CARD_META: dict[PoolId, tuple[str, str]] = {
@@ -88,11 +91,11 @@ _POOL_CARD_META: dict[PoolId, tuple[str, str]] = {
     PoolId.ANTIGRAVITY_3P: ("Antigravity Claude/GPT", "Google"),
 }
 
-_WATCH_STATUS_SHORT: dict[str, str] = {
-    "waiting_reset": "待触发",
-    "observing": "托管中",
-    "needs_attention": "待确认",
-    "running": "执行中",
+_WATCH_STATUS_KEYS: dict[str, str] = {
+    "waiting_reset": "tray.watch.waiting_reset",
+    "observing": "tray.watch.observing",
+    "needs_attention": "tray.watch.needs_attention",
+    "running": "tray.watch.running",
 }
 
 
@@ -122,7 +125,8 @@ class TrayController:
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._logger = _configure_tray_logger(self.config.home_dir)
-        self._pool_lines: list[str] = ["正在同步水位..."]
+        lang = self.config.effective_language()
+        self._pool_lines: list[str] = [t("tray.syncing", lang)]
         self._last_updated: Optional[str] = None
         self._last_avg_pct: Optional[float] = None
         self._last_snapshot: dict[str, Any] = {
@@ -132,6 +136,8 @@ class TrayController:
             "refresh_interval": self.refresh_interval,
             "auto_start": self.auto_start,
             "keep_awake": self.keep_awake,
+            "language": self.config.language,
+            "effective_language": lang,
             "action_message": "",
         }
 
@@ -140,16 +146,32 @@ class TrayController:
         # Use explicit 127.0.0.1 so Chrome on Windows never stalls on IPv6 ::1
         return f"http://127.0.0.1:{self.port}"
 
+    def effective_language(self) -> str:
+        return self.config.effective_language()
+
+    def set_language(self, language: str) -> dict[str, Any]:
+        norm = normalize_language_setting(language)
+        with self._lock:
+            self.config.language = norm
+            self.config.save_language()
+            lang = self.config.effective_language()
+            return self._build_snapshot_locked(
+                action_message=t("tray.msg.lang_changed", lang)
+            )
+
     def _build_snapshot_locked(self, action_message: Optional[str] = None) -> dict[str, Any]:
-        try:
-            fresh_cfg = JuicerConfig.load(self.config.home_dir)
-            self.config.visible_pools = fresh_cfg.visible_pools
-            self.config.codex_monthly_fee_usd = fresh_cfg.codex_monthly_fee_usd
-            self.config.codex_billing_day = fresh_cfg.codex_billing_day
-            self.config.antigravity_monthly_fee_usd = fresh_cfg.antigravity_monthly_fee_usd
-            self.config.antigravity_billing_day = fresh_cfg.antigravity_billing_day
-        except Exception:
-            pass
+        if (self.config.home_dir / "config.toml").is_file():
+            try:
+                fresh_cfg = JuicerConfig.load(self.config.home_dir)
+                self.config.visible_pools = fresh_cfg.visible_pools
+                self.config.codex_monthly_fee_usd = fresh_cfg.codex_monthly_fee_usd
+                self.config.codex_billing_day = fresh_cfg.codex_billing_day
+                self.config.antigravity_monthly_fee_usd = fresh_cfg.antigravity_monthly_fee_usd
+                self.config.antigravity_billing_day = fresh_cfg.antigravity_billing_day
+                self.config.language = fresh_cfg.language
+            except Exception:
+                pass
+        lang = self.config.effective_language()
         visible_set = set(self.config.effective_visible_pools())
         evals = [ev for ev in self.engine.evaluate_all_pools() if ev.pool_id in visible_set]
         pools = {p.pool_id: p for p in self.engine.db.list_pools()}
@@ -179,21 +201,21 @@ class TrayController:
 
             is_local = ev.probe_source == "local"
             if ev.clamped_by_weekly:
-                st_label, st_level = "周钳位", "stop"
+                st_label, st_level = t("tray.status.clamped", lang), "stop"
             elif eff_5h <= 0.0:
-                st_label, st_level = "已用尽", "stop"
+                st_label, st_level = t("tray.status.exhausted", lang), "stop"
             elif eff_5h <= 25.0:
-                st_label, st_level = "偏低", "warn"
+                st_label, st_level = t("tray.status.low", lang), "warn"
             else:
-                st_label, st_level = "充足", "ok"
+                st_label, st_level = t("tray.status.ok", lang), "ok"
 
             wk_str = (
                 f" / 7d:{ev.weekly_remaining_pct:.0f}%"
                 if ev.weekly_remaining_pct is not None
                 else ""
             )
-            est_tag = " [估算]" if is_local else ""
-            clamp = " [周钳位]" if ev.clamped_by_weekly else ""
+            est_tag = t("tray.tag.estimate", lang) if is_local else ""
+            clamp = t("tray.tag.clamped", lang) if ev.clamped_by_weekly else ""
             lines.append(f"{title}: 5h {eff_5h:.0f}%{wk_str}{est_tag}{clamp}")
 
             p_usage = usage_pools.get(ev.pool_id.value)
@@ -201,6 +223,7 @@ class TrayController:
             usage_line = _format_tray_usage_line(
                 p_usage,
                 usage_providers.get(prov_key) if prov_key else None,
+                lang=lang,
             )
 
             pool_cards.append(
@@ -213,9 +236,9 @@ class TrayController:
                     "status_label": st_label,
                     "status_level": st_level,
                     "five_pct": eff_5h,
-                    "five_reset": _fmt_countdown(ev.seconds_to_window_reset, five_hour=True),
+                    "five_reset": _fmt_countdown(ev.seconds_to_window_reset, five_hour=True, lang=lang),
                     "week_pct": ev.weekly_remaining_pct,
-                    "week_reset": _fmt_countdown(ev.seconds_to_weekly_reset, five_hour=False),
+                    "week_reset": _fmt_countdown(ev.seconds_to_weekly_reset, five_hour=False, lang=lang),
                     "clamped": ev.clamped_by_weekly,
                     "usage_line": usage_line,
                 }
@@ -223,9 +246,10 @@ class TrayController:
 
         active_watches: list[dict[str, Any]] = []
         for w in self.engine.db.list_watches(limit=20):
-            if w.status.value not in _WATCH_STATUS_SHORT:
+            st_key = _WATCH_STATUS_KEYS.get(w.status.value)
+            if not st_key:
                 continue
-            st_cn = _WATCH_STATUS_SHORT[w.status.value]
+            st_label_w = t(st_key, lang)
             short_title = (
                 w.session_title[:18] + "…"
                 if len(w.session_title) > 19
@@ -235,11 +259,11 @@ class TrayController:
                 {
                     "watch_id": w.watch_id,
                     "status": w.status.value,
-                    "display_line": f"[{st_cn}] {short_title}",
+                    "display_line": f"[{st_label_w}] {short_title}",
                 }
             )
 
-        self._pool_lines = lines or ["暂无已配置的算力池"]
+        self._pool_lines = lines or [t("tray.no_pools", lang)]
         self._last_avg_pct = (sum(pcts) / len(pcts)) if pcts else None
         self._last_updated = datetime.now().strftime("%H:%M:%S")
         self._last_snapshot = {
@@ -249,6 +273,8 @@ class TrayController:
             "refresh_interval": self.refresh_interval,
             "auto_start": self.auto_start,
             "keep_awake": self.keep_awake,
+            "language": self.config.language,
+            "effective_language": lang,
             "action_message": action_message if action_message is not None else "",
         }
         return dict(self._last_snapshot)
@@ -273,6 +299,8 @@ class TrayController:
             snap["refresh_interval"] = self.refresh_interval
             snap["auto_start"] = self.auto_start
             snap["keep_awake"] = self.keep_awake
+            snap["language"] = self.config.language
+            snap["effective_language"] = self.config.effective_language()
             if action_message is not None:
                 snap["action_message"] = action_message
             return snap
@@ -284,8 +312,9 @@ class TrayController:
         return list(self._pool_lines)
 
     def build_tooltip(self) -> str:
+        lang = self.effective_language()
         status = " · ".join(self._pool_lines[:3])
-        awake_tag = " [过夜值守中]" if self.keep_awake else ""
+        awake_tag = t("tray.tag.awake", lang) if self.keep_awake else ""
         return f"TokenJuicer{awake_tag}\n{status}"[:120]
 
     def set_refresh_interval(self, seconds: int) -> int:
@@ -310,21 +339,23 @@ class TrayController:
     def run_watch_tick(self, watch_id: Optional[str] = None) -> list[dict]:
         with self._lock:
             actions = self.engine.check_watches(force_watch_id=watch_id)
+            lang = self.config.effective_language()
             self._build_snapshot_locked(
-                action_message=f"检查完成（{len(actions)} 项动态）"
+                action_message=t("tray.msg.tick_done", lang, count=len(actions))
             )
             return actions
 
     def pause_watch(self, watch_id: str) -> dict[str, Any]:
         with self._lock:
+            lang = self.config.effective_language()
             w = self.engine.db.get_watch(watch_id)
             if w is not None:
                 w.status = WatchStatus.PAUSED
                 w.updated_at = datetime.now().astimezone()
                 self.engine.db.update_watch(w)
-                msg = f"已暂停托管：{w.session_title[:20]}"
+                msg = t("tray.msg.paused", lang, title=w.session_title[:20])
             else:
-                msg = "未找到对应托管项"
+                msg = t("tray.msg.watch_not_found", lang)
             return self._build_snapshot_locked(action_message=msg)
 
     def check_updates(self, force: bool = True) -> dict:
@@ -567,17 +598,28 @@ def run_tray(
         controller.platform.notify(title, message)
 
     def _notify_watch_actions(actions: list[dict]) -> None:
+        lang = controller.effective_language()
         for act in actions:
             kind = act.get("action")
             wid = act.get("watch_id", "")
             if kind == "watch_completed":
-                _notify("TokenJuicer · 续跑完成", f"托管会话 {wid} 已自动续跑完成")
+                _notify(
+                    t("tray.notify.watch_completed_title", lang),
+                    t("tray.notify.watch_completed_body", lang, wid=wid),
+                )
             elif kind == "watch_failed":
-                _notify("TokenJuicer · 续跑失败", f"托管会话 {wid} 续跑失败，请打开控制台查看")
+                _notify(
+                    t("tray.notify.watch_failed_title", lang),
+                    t("tray.notify.watch_failed_body", lang, wid=wid),
+                )
             elif kind == "watch_rate_limited":
-                _notify("TokenJuicer · 再次限流", f"托管会话 {wid} 触发限流，已等待下次重置")
+                _notify(
+                    t("tray.notify.watch_limited_title", lang),
+                    t("tray.notify.watch_limited_body", lang, wid=wid),
+                )
 
     def _build_menu(has_popover: bool) -> pystray.Menu:
+        lang = controller.effective_language()
         status_items = [
             pystray.MenuItem(line, None, enabled=False)
             for line in controller.pool_lines()
@@ -587,13 +629,13 @@ def run_tray(
 
         primary_item = (
             pystray.MenuItem(
-                "显示额度面板",
+                t("tray.menu.show_panel", lang),
                 lambda _icon, _item: popover_holder["popover"].schedule_toggle(),
                 default=True,
             )
             if has_popover
             else pystray.MenuItem(
-                "打开会话续跑台 (Web)",
+                t("tray.menu.open_web", lang),
                 _async(controller.open_dashboard),
                 default=True,
             )
@@ -606,27 +648,27 @@ def run_tray(
         if has_popover:
             items.append(
                 pystray.MenuItem(
-                    "打开会话续跑台 (Web)",
+                    t("tray.menu.open_web", lang),
                     _async(controller.open_dashboard),
                 )
             )
         items.extend(
             [
-                pystray.MenuItem("立即刷新水位", _async(_on_refresh)),
-                pystray.MenuItem("立即检查续跑", _async(_on_watch_tick)),
+                pystray.MenuItem(t("tray.menu.refresh", lang), _async(_on_refresh)),
+                pystray.MenuItem(t("tray.menu.watch_tick", lang), _async(_on_watch_tick)),
                 pystray.MenuItem(
-                    "过夜值守（防休眠·照常锁屏）",
+                    t("tray.menu.keep_awake", lang),
                     _async(_on_toggle_awake),
                     checked=lambda _item: controller.keep_awake,
                 ),
                 pystray.MenuItem(
-                    "开机自启",
+                    t("tray.menu.auto_start", lang),
                     _async(_on_toggle_auto_start),
                     checked=lambda _item: controller.auto_start,
                 ),
-                pystray.MenuItem("检查更新", _async(lambda: _on_check_updates(None, None))),
+                pystray.MenuItem(t("tray.menu.check_updates", lang), _async(lambda: _on_check_updates(None, None))),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("退出", _on_quit),
+                pystray.MenuItem(t("tray.menu.quit", lang), _on_quit),
             ]
         )
         return pystray.Menu(*items)
@@ -650,7 +692,11 @@ def run_tray(
                 pop.schedule_apply(controller.get_popover_snapshot())
 
     def _on_refresh(_icon=None, _item=None) -> dict[str, Any]:
-        controller.refresh_status(run_probes=not dry_run, action_message="已刷新额度")
+        lang = controller.effective_language()
+        controller.refresh_status(
+            run_probes=not dry_run,
+            action_message=t("tray.msg.refreshed", lang),
+        )
         _sync_icon_ui()
         return controller.get_popover_snapshot()
 
@@ -671,6 +717,11 @@ def run_tray(
         _sync_icon_ui()
         return snap
 
+    def _on_change_language(val: str) -> dict[str, Any]:
+        snap = controller.set_language(val)
+        _sync_icon_ui()
+        return snap
+
     def _on_toggle_awake(_icon=None, _item=None) -> None:
         controller.toggle_keep_awake()
         _sync_icon_ui()
@@ -687,15 +738,12 @@ def run_tray(
             try:
                 import ctypes
 
-                body = (
-                    f"发现新版本 v{latest_ver}（当前 v{current_ver}）。\n\n"
-                    "是否立即下载、SHA256 校验并自动替换更新？\n"
-                    "更新完成后将自动重启 TokenJuicer。\n\n"
-                    "（点「否」打开 GitHub 发布页，点「取消」暂不更新）"
-                )
+                lang = controller.effective_language()
+                body = t("tray.update.dialog_body", lang, latest=latest_ver, current=current_ver)
+                title = t("tray.update.dialog_title", lang)
                 # MB_YESNOCANCEL (0x3) | MB_ICONINFORMATION (0x40) | MB_TOPMOST (0x40000)
                 res = ctypes.windll.user32.MessageBoxW(
-                    0, body, "TokenJuicer 发现新版本", 0x00040043
+                    0, body, title, 0x00040043
                 )
                 if res == 6:  # IDYES
                     return True
@@ -707,6 +755,7 @@ def run_tray(
         return False
 
     def _on_check_updates_msg() -> str:
+        lang = controller.effective_language()
         info = controller.check_updates(force=True)
         if info.get("has_update"):
             cur_v = str(info.get("current_version") or "")
@@ -716,22 +765,22 @@ def run_tray(
             choice = _prompt_update_confirm(cur_v, lat_v)
             if choice is True:
                 if pop is not None:
-                    pop.schedule_banner(f"正在下载并校验 v{lat_v}，请稍候...")
+                    pop.schedule_banner(t("tray.msg.downloading_update", lang, ver=lat_v))
                 res = controller.apply_update(tag=lat_tag)
                 if res.get("ok"):
-                    msg = str(res.get("message") or f"正在替换为 v{lat_v} 并重启...")
-                    _notify("TokenJuicer 正在更新", msg)
+                    msg = str(res.get("message") or t("tray.msg.replacing_update", lang, ver=lat_v))
+                    _notify(t("tray.notify.updating_title", lang), msg)
                     threading.Timer(0.6, _on_quit).start()
                     return msg
-                err = str(res.get("error") or "请前往发布页手动下载")
-                return f"更新失败：{err}"
+                err = str(res.get("error") or "GitHub Releases")
+                return t("tray.msg.update_failed", lang, err=err)
             if choice is False:
                 typer.launch(info["release_url"])
-                return f"已打开 v{lat_v} 发布页"
-            return f"已取消更新（最新版本 v{lat_v}）"
+                return t("tray.msg.opened_release", lang, ver=lat_v)
+            return t("tray.msg.update_cancelled", lang, ver=lat_v)
         if info.get("error"):
-            return "检查更新失败，请稍后重试"
-        return f"当前已是最新版本 (v{info['current_version']})"
+            return t("tray.msg.check_update_failed", lang)
+        return t("tray.msg.up_to_date", lang, ver=info["current_version"])
 
     def _on_check_updates(_icon, _item) -> None:
         msg = _on_check_updates_msg()
@@ -782,6 +831,7 @@ def run_tray(
             on_toggle_awake=lambda val: (controller.toggle_keep_awake(val), _sync_icon_ui())[0],
             on_toggle_auto_start=lambda val: (controller.toggle_auto_start(val), _sync_icon_ui())[0],
             on_change_interval=lambda sec: controller.set_refresh_interval(sec),
+            on_change_language=_on_change_language,
             on_check_updates=_on_check_updates_msg,
             on_quit=lambda: _on_quit(),
         )

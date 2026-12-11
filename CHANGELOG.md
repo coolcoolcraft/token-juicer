@@ -2,6 +2,16 @@
 
 所有正式版本的更新说明均维护在此文件中。GitHub Actions 在发布新 tag 时会自动提取对应版本内容写入 GitHub Release。
 
+## v0.3.0
+
+### Highlights / 新增与优化
+- **Full English & Chinese Bilingual UI (中英文双语界面与实时切换)**:
+  - Unified language preference (`language = "auto" | "zh" | "en"`) in `~/.token_juicer/config.toml` (defaults to `auto`, following OS locale).
+  - **Web Console**: Added `🌐 EN / 中文` quick toggle in the header, `Auto / 简体中文 / English` selector in Settings, and `GET/PATCH /api/settings/language` API.
+  - **macOS Native Menu Bar**: Added live language switcher in the popover synced with `config.toml`; localized all cards, banners, notifications, and update dialogs.
+  - **Windows System Tray & Fluent Dark Popover**: Added `Auto / 中文 / EN` segmented switcher; localized tray menu, tooltips, cards, and countdowns.
+- **English Root Documentation**: Rewrote root `README.md` in English with a top language switcher (`English | 简体中文`) and moved the Chinese documentation to `README.zh-CN.md`.
+
 ## v0.2.12
 
 ### 新增与优化

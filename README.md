@@ -1,139 +1,142 @@
-# TokenJuicer（Token 榨汁机）
+**English** | [简体中文](README.zh-CN.md)
 
-**盯住主流 AI 订阅的剩余额度；额度用完、会话断了之后，等额度恢复自动把提示词发回原会话继续跑，锁屏过夜也不用回来点。**
+# TokenJuicer
 
-现已原生支持 **Codex (OpenAI)** 与 **Antigravity (Google)**（macOS 菜单栏 & Windows 系统托盘，支持本地与 SSH 远程会话、支持按额度池自定义显示），并基于插件架构持续适配更多 AI 产品。
+**Track remaining quotas across your AI subscriptions — and when a session hits a rate limit, automatically resume the exact original conversation as soon as quota recovers, even overnight while your screen is locked.**
 
-> **典型场景**：晚上让 Codex 或 Antigravity 跑一个长任务，跑到一半触发 5 小时限流停住了。在 TokenJuicer 里点一下「加入续跑托管」、顺手打开「过夜值守」就可以锁屏睡觉；几小时后额度一恢复，它会自动把续跑指令发回**原来的会话**接着干活，第二天醒来直接看结果。
+Natively supports **Codex (OpenAI)** and **Antigravity (Google)** on both **macOS (native menu bar)** and **Windows (system tray)**, including local and SSH remote sessions, customizable quota pools, token cost / subscription payback tracking, and live **English / Chinese** switching — built on an extensible plugin architecture for more AI tools.
 
-## 界面预览
+> **Typical workflow**: You start a long coding task in Codex or Antigravity at night, and it pauses mid-way on a 5-hour rate limit. Click **Add to Auto-Resume** in TokenJuicer, toggle **Keep Awake**, and lock your screen. Hours later, the moment quota resets, TokenJuicer delivers the continuation prompt straight back into the **original session** so your work is ready by morning.
 
-**macOS 菜单栏状态面板**（一眼看清 5h / 7d 剩余水位、重置倒计时与托管状态）
+## Screenshots
 
-![macOS 菜单栏状态面板](docs/assets/menubar.png)
+**macOS Menu Bar Popover** — 5h / 7d remaining levels, reset countdowns, token payback, and active watches at a glance:
 
-**Web 控制台**（核心流程：左侧选中中断的会话 → 设置单次断点续跑或持续自主托管 → 右侧实时跟踪进度）
+![macOS Menu Bar Popover](docs/assets/menubar.png)
 
-![Web 控制台](docs/assets/dashboard.png)
+**Web Dashboard** — Pick an interrupted session on the left, configure one-shot or autonomous resume, and monitor live progress on the right:
 
-## 它能做什么
+![Web Dashboard](docs/assets/dashboard.png)
 
-### 1. 额度用完自动续跑原会话（锁屏也可靠）
+## Key Features
 
-选中一条因限流中断的**本地或远程 SSH 会话**，设定触发条件（如 5h 剩余 ≥ 15% 且 7d 周额度有余量）。到点恢复后，即使屏幕已锁、显示器已休眠，提示词也会精确投递回原来的会话继续执行，并校验会话身份防止发错。
+### 1. Automatic Resume in the Original Session (Works While Screen-Locked)
 
-全程不依赖窗口焦点、不模拟鼠标键盘——直接复用各服务官方桌面端通道，因此锁屏过夜依然稳定。
+Select any rate-limited **local or remote SSH session** and set your trigger thresholds (e.g., 5h remaining ≥ 15% with 7d weekly headroom). Once quota recovers, TokenJuicer sends your continuation prompt directly back into the exact original thread — with session identity verification so nothing is sent to the wrong chat.
 
-### 2. 持续自主托管，直到任务真正收尾
+No window focus hacks, no mouse/keyboard simulation — TokenJuicer uses the official desktop client channels directly, so it runs reliably while your display is locked or asleep.
 
-不想只“续一次”？切到**持续自主托管**模式，把目标交给它盯到完成：
+### 2. Autonomous Multi-Round Supervision Until Done
 
-- 选中会话后自动提炼**托管目标清单**，逐项跟踪完成进度。
-- 每轮停下后自动判断是已经做完还是只做了一半；未完成则生成下一步指令继续推进。
-- 支持配置客观验证命令（例如 `uv run pytest -q`），校验不通过会自动让会话排查修复。
-- 遇到需要人工拍板、授权，或连续几轮无实质进展时自动暂停并通知，不会自作主张。
-- 你本人回到原会话发言接手时，托管自动避让，不抢对话。
-- 严格遵守单池隔离（不跨池消耗配额）与你设定的最大续跑次数。
+Need more than a single "continue"? Switch to **Autonomous Supervision** mode:
 
-如果只需“额度恢复发一次继续就结束”，保持默认的**单次断点续跑**即可。
+- Automatically extracts a **Goal Checklist** from your conversation and tracks item-by-item progress.
+- Evaluates each completed turn to decide whether the task is finished or needs another step, generating the next prompt automatically.
+- Supports objective verification commands (such as `uv run pytest -q`) — if tests fail, it instructs the session to diagnose and fix the failure.
+- Automatically pauses and notifies you whenever human approval is needed or consecutive rounds make no real progress.
+- Yields immediately if you return and reply in the original conversation yourself.
+- Strictly enforces single-pool isolation (never burns quota from another pool) and your configured max resume cap.
 
-### 3. 多池额度水位，按需显示
+Prefer a simple one-shot nudge? Keep the default **One-Shot Resume** mode.
 
-自动通过原生本地通道同步各额度池真实水位与重置倒计时，不需要频繁切网页或手敲命令：
+### 3. Multi-Pool Quota Levels & Token Payback Accounting
 
-- **Codex (OpenAI)**：5 小时窗口 + 7 天周限
-- **Antigravity · Gemini (Google)**：5 小时窗口 + 7 天周限
-- **Antigravity · Claude / GPT (Google)**：5 小时窗口 + 7 天周限
+Reads live quota levels and reset countdowns directly from native local channels — no tab switching or manual commands:
 
-可在 Web 控制台 **「⚙️ 设置」** 中按额度池自由勾选显隐（至少保留 1 个），macOS 菜单栏与 Windows 系统托盘自动同步生效；周额度耗尽或偏紧时会自动拦住无效唤醒，避免白白空转。
+- **Codex (OpenAI)**: 5-hour window + 7-day weekly limit
+- **Antigravity · Gemini (Google)**: 5-hour window + 7-day weekly limit
+- **Antigravity · Claude / GPT (Google)**: 5-hour window + 7-day weekly limit
 
-### 4. 自动巡检、桌面通知与过夜值守
+Choose which pools to display in **⚙️ Settings** (at least 1 pool enabled); changes sync automatically to both the macOS menu bar and Windows system tray. When weekly quota is tight or exhausted, TokenJuicer automatically holds off background resumes to preserve headroom for interactive use. Built-in local token accounting also estimates equivalent public API value against your subscription fee.
 
-- **后台自动巡检**：保持 macOS 菜单栏或 Windows 托盘运行即可自动轮询水位并触发续跑；完成、失败或再次限流时弹出系统通知。
-- **过夜值守**：一键开启后屏幕照常锁屏熄灭，但阻止系统深度休眠，防止夜间定时巡检与 SSH 会话断线。
-- **内置一键更新**：菜单栏、托盘与 Web 控制台均支持检查新版本，确认后自动下载、`SHA256` 校验并重启替换。
+### 4. Background Polling, Desktop Alerts, Overnight Mode & Bilingual UI
 
-## 快速安装
+- **Background polling**: Keep the macOS menu bar or Windows tray running to automatically check quotas, trigger resumes, and send desktop notifications on completion, failure, or re-throttling.
+- **Keep Awake (Overnight Mode)**: Lets your display lock and sleep normally while preventing full system sleep so scheduled checks and SSH sessions stay alive overnight.
+- **English / Chinese UI**: Follows your OS language by default (`Auto`) or switches live between **English** and **中文** from the menu bar, tray popover, or Web console.
+- **Built-in one-click updater**: Check for new GitHub Releases and self-update with automatic `SHA256` verification and restart.
 
-### 使用前提
+## Quick Install
 
-- 系统要求：**macOS 13+** 或 **Windows 10 / 11**
-- 本机已安装并登录至少一个受支持的客户端：**ChatGPT / Codex 桌面端**（或 `codex` CLI），或 **Antigravity**
+### Prerequisites
 
-> **关于安装包校验**：每个 [GitHub Release](https://github.com/coolcoolcraft/token-juicer/releases/latest) 均附带官方构建生成的 `SHA256SUMS.txt` 校验和文件；客户端内置的一键自更新也会在替换前自动核对 `SHA256`。如果不习惯一键安装脚本，可直接前往 Releases 页面手动下载安装包并对照 `SHA256SUMS.txt` 校验后运行。
+- **macOS 13+** or **Windows 10 / 11**
+- At least one supported client installed and signed in locally: **ChatGPT / Codex Desktop** (or `codex` CLI), or **Antigravity**
+
+> **Package Verification**: Every [GitHub Release](https://github.com/coolcoolcraft/token-juicer/releases/latest) includes a `SHA256SUMS.txt` checksum manifest, and the built-in updater verifies `SHA256` before replacing binaries. If you prefer manual installation, download the archive from Releases and verify against `SHA256SUMS.txt`.
 
 ### macOS
 
-**推荐一行命令安装**（自动下载并核对 `SHA256`、安装到 `/Applications/TokenJuicer.app`、自动清除 macOS 隔离属性并链接 `~/.local/bin/juicer`，**不会触发“无法验证开发者”弹窗**）：
+**Recommended one-line install** (downloads and verifies `SHA256`, installs to `/Applications/TokenJuicer.app`, strips macOS quarantine attributes so Gatekeeper won't block it, and links `~/.local/bin/juicer`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.sh | bash
 ```
 
-- 如果是从浏览器手动下载 `TokenJuicer-macos.zip` 解压拖入 `/Applications`，由于开源版未使用付费 Apple Developer 公证证书，首次打开前请先执行一次 `xattr -dr com.apple.quarantine /Applications/TokenJuicer.app`（否则 macOS 会拦截或将应用放进只读沙箱，影响内置 `juicer` 与自动更新）。
-- 如果终端提示 `juicer: command not found`，将 `~/.local/bin` 加入系统 `PATH` 即可。
-- 如果使用 **Antigravity** 续跑：安装脚本已自动部署本地桥接组件，首次使用需在 Antigravity 左侧 **Automations** 面板中手动启用一次 **「TokenJuicer 续跑桥」**。
+- If you manually download `TokenJuicer-macos.zip` from a browser and drag it into `/Applications`, run `xattr -dr com.apple.quarantine /Applications/TokenJuicer.app` once before opening (the open-source build is not Apple-notarized).
+- If `juicer: command not found` appears in your shell, add `~/.local/bin` to your `PATH`.
+- For **Antigravity** auto-resume: the installer deploys the local bridge automatically; enable **TokenJuicer Resume Bridge** once in Antigravity's left **Automations** panel.
 
 ### Windows
 
-**推荐一行命令安装**（使用 Windows 10/11 内置 `curl`，自动下载并核对 `SHA256`，可避免 `irm | iex` 被安全策略拦截及 `.ps1` 执行策略报错；无需预装 Python、uv 或 Git）：
+**Recommended one-line install** (uses built-in Windows 10/11 `curl`, downloads and verifies `SHA256`, and avoids `irm | iex` security policy blocks; no Python, uv, or Git required):
 
-**CMD（命令提示符）：**
+**CMD (Command Prompt):**
 
 ```cmd
 curl -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.ps1 -o "%TEMP%\tj-install.ps1" && powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\tj-install.ps1"
 ```
 
-**PowerShell（注意使用 `curl.exe`）：**
+**PowerShell (use `curl.exe`):**
 
 ```powershell
 curl.exe -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.ps1 -o "$env:TEMP\tj-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\tj-install.ps1"
 ```
 
-脚本会自动下载并校验 `TokenJuicer-windows.zip`、停止旧版托盘与 Web 进程、解压到 `%LOCALAPPDATA%\TokenJuicer`、把 `juicer.exe` 加入用户 PATH、创建开始菜单快捷方式、部署续跑桥并启动系统托盘。装完重开终端就能用 `juicer` 命令。
+The script downloads and verifies `TokenJuicer-windows.zip`, stops any older tray/web process, extracts to `%LOCALAPPDATA%\TokenJuicer`, adds `juicer.exe` to your user `PATH`, creates a Start Menu shortcut, deploys the resume bridge, and launches the system tray. Reopen your terminal to use `juicer`.
 
-也可以手动下载 [TokenJuicer-windows.zip](https://github.com/coolcoolcraft/token-juicer/releases/latest/download/TokenJuicer-windows.zip) 解压运行 `TokenJuicer.exe`。
+Alternatively, download [TokenJuicer-windows.zip](https://github.com/coolcoolcraft/token-juicer/releases/latest/download/TokenJuicer-windows.zip), extract it, and run `TokenJuicer.exe`.
 
-> 开源版本未使用付费商业签名证书，Windows 首次运行如弹出 SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+> Because the open-source build is unsigned, if Windows SmartScreen prompts on first launch, click **More info → Run anyway**.
 
-## 日常使用
+## Everyday Usage
 
-### 看状态
+### Checking Status
 
-安装后有三种入口，按习惯选：
+Three ways to monitor your quotas:
 
-- **macOS 菜单栏 / Windows 托盘**：实时显示各池剩余百分比、重置倒计时和续跑任务状态。
-- **Web 控制台**：点击菜单栏 / 托盘里的 **「会话续跑台」** 按钮即可自动打开 `http://127.0.0.1:8765`，查看额度水位、会话列表与续跑托管队列。
-- **命令行**：`juicer status` 看当前水位，`juicer sessions` 列出本地与 SSH 远程会话。
+- **macOS Menu Bar / Windows Tray**: Live remaining percentages, reset countdowns, token payback, and active watches.
+- **Web Dashboard**: Click **Dashboard** in the menu bar / tray to open `http://127.0.0.1:8765` for quota cards, session lists, and the resume queue.
+- **CLI**: Run `juicer status` for quota status or `juicer sessions` to list local and SSH remote sessions.
 
-### 三步开启自动续跑
+### Three Steps to Auto-Resume
 
-1. 打开 **「会话续跑台」**，在左侧列表中选中中断的会话（支持本机与 SSH 远程会话筛选）。
-2. 选择 **单次断点续跑** 或 **持续自主托管**（持续模式可编辑自动提炼的目标清单、填写验证命令，并在右上角 **「⚙️ 设置」** 中配置裁判模型）。
-3. 点击 **「加入断点续跑托管」**，保持菜单栏 / 托盘运行即可（过夜时顺手打开 **「过夜值守」**）。
+1. Open the **Web Dashboard** and pick your interrupted session on the left (filterable by Local / SSH).
+2. Choose **One-Shot Resume** or **Autonomous Supervision** (in Autonomous mode, edit the extracted Goal Checklist, add an optional verification command, and configure a judge model under **⚙️ Settings**).
+3. Click **Add to Auto-Resume** and keep the menu bar / tray running (enable **Keep Awake** for overnight runs).
 
-控制台里随时可以编辑、暂停、立即续跑、标记完成，或一键安装 / 远程部署 Antigravity 续跑桥。
+From the dashboard you can edit, pause, trigger immediately, mark done, or deploy the Antigravity bridge locally or over SSH at any time.
 
-### 命令行（可选）
+### CLI Reference (Optional)
 
 ```bash
-juicer doctor                       # 检查环境、探针与执行通道是否就绪
-juicer probe                        # 立即同步各池最新水位
-juicer status                       # 查看当前额度与决策状态
-juicer sessions                     # 列出本地与 SSH 远程会话
-juicer watches                      # 查看续跑托管队列
-juicer watch-add                    # 通过命令行添加续跑托管
-juicer check-update                 # 检查 GitHub Releases 是否有新版本
-juicer update                       # 确认后下载、SHA256 校验并自动替换更新
-juicer sidecar-install              # 安装 Antigravity 续跑桥（远程主机加 --ssh <host>）
+juicer doctor                       # Check environment, probes, and execution channels
+juicer probe                        # Sync latest quota levels across all pools
+juicer status                       # Show current quota levels and decision status
+juicer sessions                     # List local and SSH remote sessions
+juicer watches                      # List auto-resume watches
+juicer watch-add                    # Add an auto-resume watch from the terminal
+juicer check-update                 # Check GitHub Releases for a newer version
+juicer update                       # Download, verify SHA256, and self-update
+juicer sidecar-install              # Install Antigravity bridge (add --ssh <host> for remote)
 ```
 
-## 隐私与安全
+## Privacy & Security
 
-- **100% 本地运行**：无云端账号、无第三方中转服务，所有数据仅保存在本机 `~/.token_juicer`。
-- **仅限本机访问**：Web 控制台严格绑定 `127.0.0.1`，不对外网或局域网暴露端口。
-- **零凭据入侵**：直接复用本机官方客户端通道，不读取、存储或上传账号密码与浏览器 Cookie。
+- **100% Local**: No cloud accounts, no relay servers. All state stays on your machine under `~/.token_juicer`.
+- **Loopback Only**: The Web dashboard binds strictly to `127.0.0.1` and never exposes ports to LAN or the internet.
+- **Zero Credential Harvesting**: Reuses your local official client channels without reading, storing, or uploading passwords or browser cookies.
 
-## 开源协议
+## License
 
-基于 [MIT License](LICENSE) 开源。
+Released under the [MIT License](LICENSE).

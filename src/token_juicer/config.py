@@ -42,6 +42,7 @@ class JuicerConfig(BaseModel):
     codex_bin: str | None = None
     agy_bin: str | None = None
     visible_pools: list[str] = Field(default_factory=list)
+    language: str = "auto"
     codex_monthly_fee_usd: float | None = None
     codex_billing_day: int | None = None
     antigravity_monthly_fee_usd: float | None = None
@@ -86,6 +87,12 @@ class JuicerConfig(BaseModel):
         wanted = {str(x).strip() for x in self.visible_pools if str(x).strip()}
         filtered = [p for p in all_pools if p.value in wanted]
         return filtered or all_pools
+
+    def effective_language(self) -> str:
+        """Return active UI language ('zh' or 'en'), resolving 'auto' from OS locale."""
+        from token_juicer.i18n import resolve_language
+
+        return resolve_language(self.language)
 
     @classmethod
     def load(cls, home_dir: Path | None = None) -> "JuicerConfig":
@@ -178,3 +185,11 @@ class JuicerConfig(BaseModel):
                 "antigravity_billing_day": self.antigravity_billing_day,
             }
         )
+
+    def save_language(self) -> Path:
+        """Persist UI language preference ('auto' omits key, 'zh'/'en' saved)."""
+        from token_juicer.i18n import normalize_language_setting
+
+        norm = normalize_language_setting(self.language)
+        self.language = norm
+        return self._write_toml_updates({"language": None if norm == "auto" else norm})

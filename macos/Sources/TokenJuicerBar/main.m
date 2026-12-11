@@ -16,6 +16,7 @@
 @property (nonatomic, copy, nullable) NSString *actionMessage;
 @property (nonatomic, assign) TJDisplayMode displayMode;
 @property (nonatomic, assign) NSInteger refreshInterval;
+@property (nonatomic, copy) NSString *languageSetting;
 @property (nonatomic, assign) BOOL launchAtLogin;
 @property (nonatomic, strong, nullable) NSTimer *refreshTimer;
 @property (nonatomic, strong, nullable) NSTimer *actionBannerTimer;
@@ -75,6 +76,7 @@
     self.displayMode = (TJDisplayMode)[ud integerForKey:@"tj_display_mode"];
     NSInteger savedInt = [ud integerForKey:@"tj_refresh_interval"];
     self.refreshInterval = (savedInt == 60 || savedInt == 180 || savedInt == 300 || savedInt == 900) ? savedInt : 180;
+    self.languageSetting = TJLoadLanguageSetting();
     self.launchAtLogin = [[NSFileManager defaultManager] fileExistsAtPath:[self launchAgentPath]];
     if ([ud boolForKey:@"tj_keep_awake"]) {
         [self setKeepAwake:YES persist:NO];
@@ -148,6 +150,7 @@
                               actionMessage:self.actionMessage
                                 displayMode:self.displayMode
                             refreshInterval:self.refreshInterval
+                            languageSetting:self.languageSetting ?: @"auto"
                               launchAtLogin:self.launchAtLogin];
 }
 
@@ -163,18 +166,20 @@
 - (void)refreshQuotas {
     if (self.isRefreshing) return;
     self.isRefreshing = YES;
+    self.languageSetting = TJLoadLanguageSetting();
     [self updateUI];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray<TJPoolQuota *> *results = TJProbeAllPools();
         NSArray<TJWatchSummary *> *watches = TJLoadActiveWatches();
         dispatch_async(dispatch_get_main_queue(), ^{
+            self.languageSetting = TJLoadLanguageSetting();
             for (TJPoolQuota *q in results) {
                 NSNumber *newPct = [q effectiveFiveHourRemainingPct];
                 NSNumber *oldPct = self.lastFiveHourPct[q.poolId];
                 if (oldPct && newPct && oldPct.doubleValue <= 15.0 && newPct.doubleValue >= 50.0) {
-                    [self sendNotificationWithTitle:[NSString stringWithFormat:@"🍹 %@ 5h 额度已重置", q.displayName]
-                                            message:[NSString stringWithFormat:@"当前剩余 %.0f%%，可继续运行任务", newPct.doubleValue]];
+                    [self sendNotificationWithTitle:[NSString stringWithFormat:TJLoc(@"notify.reset_title"), q.displayName]
+                                            message:[NSString stringWithFormat:TJLoc(@"notify.reset_body"), newPct.doubleValue]];
                 }
                 if (newPct) {
                     self.lastFiveHourPct[q.poolId] = newPct;
@@ -220,7 +225,7 @@
         BOOL rateLimited = [line containsString:@"watch_rate_limited"];
         if (!completed && !failed && !rateLimited) continue;
 
-        NSString *matchedTitle = @"托管会话";
+        NSString *matchedTitle = TJLoc(@"notify.default_session");
         for (NSString *wid in titlesById) {
             if ([line containsString:wid]) {
                 matchedTitle = titlesById[wid];
@@ -228,14 +233,14 @@
             }
         }
         if (completed) {
-            [self sendNotificationWithTitle:@"✅ TokenJuicer 续跑完成"
-                                    message:[NSString stringWithFormat:@"已自动续跑：%@", matchedTitle]];
+            [self sendNotificationWithTitle:TJLoc(@"notify.done_title")
+                                    message:[NSString stringWithFormat:TJLoc(@"notify.done_body"), matchedTitle]];
         } else if (failed) {
-            [self sendNotificationWithTitle:@"⚠️ TokenJuicer 续跑失败"
-                                    message:[NSString stringWithFormat:@"%@ 续跑失败，请打开控制台查看", matchedTitle]];
+            [self sendNotificationWithTitle:TJLoc(@"notify.fail_title")
+                                    message:[NSString stringWithFormat:TJLoc(@"notify.fail_body"), matchedTitle]];
         } else if (rateLimited) {
-            [self sendNotificationWithTitle:@"⏳ TokenJuicer 再次触发限流"
-                                    message:[NSString stringWithFormat:@"%@ 已自动延后等待下次额度重置", matchedTitle]];
+            [self sendNotificationWithTitle:TJLoc(@"notify.rl_title")
+                                    message:[NSString stringWithFormat:TJLoc(@"notify.rl_body"), matchedTitle]];
         }
     }
 }
@@ -283,6 +288,7 @@
     if (self.popover.isShown) {
         [self.popover performClose:sender];
     } else if (self.statusItem.button) {
+        self.languageSetting = TJLoadLanguageSetting();
         [self updateUI];
         [self.popover showRelativeToRect:self.statusItem.button.bounds
                                   ofView:self.statusItem.button
@@ -310,6 +316,12 @@
     [self updateUI];
 }
 
+- (void)popoverDidChangeLanguage:(NSString *)languageSetting {
+    TJSaveLanguageSetting(languageSetting);
+    self.languageSetting = TJLoadLanguageSetting();
+    [self updateUI];
+}
+
 - (void)setKeepAwake:(BOOL)enabled persist:(BOOL)persist {
     if (self.caffeinateTask) {
         if (self.caffeinateTask.isRunning) [self.caffeinateTask terminate];
@@ -334,7 +346,7 @@
 
 - (void)popoverDidToggleKeepAwake:(BOOL)enabled {
     [self setKeepAwake:enabled persist:YES];
-    [self showActionMessage:(self.keepAwake ? @"过夜值守已开启：插电时 Mac 不会深度休眠，屏幕照常可锁" : @"过夜值守已关闭")
+    [self showActionMessage:(self.keepAwake ? TJLoc(@"msg.awake_on") : TJLoc(@"msg.awake_off"))
                 autoDismiss:YES];
 }
 
@@ -354,8 +366,7 @@
         t.arguments = @[@"unload", path];
         @try { [t launchAndReturnError:nil]; [t waitUntilExit]; } @catch (NSException *ignored) {}
         [fm removeItemAtPath:path error:nil];
-        self.actionMessage = @"已关闭登录自启";
-        [self updateUI];
+        [self showActionMessage:TJLoc(@"msg.launch_off") autoDismiss:YES];
         return;
     }
 
@@ -375,14 +386,13 @@
     t.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
     t.arguments = @[@"load", @"-w", path];
     @try { [t launchAndReturnError:nil]; [t waitUntilExit]; } @catch (NSException *ignored) {}
-    self.actionMessage = @"已启用登录自启";
-    [self updateUI];
+    [self showActionMessage:TJLoc(@"msg.launch_on") autoDismiss:YES];
 }
 
 - (void)popoverDidRequestOpenWeb {
     NSURL *dashURL = [NSURL URLWithString:@"http://127.0.0.1:8765"];
     NSURL *probeURL = [NSURL URLWithString:@"http://127.0.0.1:8765/api/watches"];
-    self.actionMessage = @"正在打开本地 Web 仪表盘...";
+    self.actionMessage = TJLoc(@"msg.opening_web");
     [self updateUI];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -411,7 +421,7 @@
 
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSWorkspace sharedWorkspace] openURL:dashURL];
-            [self showActionMessage:@"已打开 http://127.0.0.1:8765" autoDismiss:YES];
+            [self showActionMessage:TJLoc(@"msg.opened_web") autoDismiss:YES];
         });
     });
 }
@@ -419,11 +429,11 @@
 - (void)popoverDidRequestRunTick {
     NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-tick"]];
     if (!t) {
-        self.actionMessage = @"未找到内置 juicer 或 uv 命令";
+        self.actionMessage = TJLoc(@"msg.no_juicer");
         [self updateUI];
         return;
     }
-    self.actionMessage = @"正在检查续跑队列...";
+    self.actionMessage = TJLoc(@"msg.checking_watches");
     [self updateUI];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -434,7 +444,7 @@
         if (launched) [t waitUntilExit];
         BOOL ok = launched && (t.terminationStatus == 0);
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self showActionMessage:(ok ? @"续跑检查完成" : @"续跑检查失败") autoDismiss:YES];
+            [self showActionMessage:(ok ? TJLoc(@"msg.tick_ok") : TJLoc(@"msg.tick_fail")) autoDismiss:YES];
             [self refreshQuotas];
         });
     });
@@ -455,11 +465,11 @@
 - (void)popoverDidRequestRunWatchNow:(NSString *)watchId {
     NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-tick", @"--watch-id", watchId]];
     if (!t) {
-        self.actionMessage = @"未找到内置 juicer 或 uv 命令";
+        self.actionMessage = TJLoc(@"msg.no_juicer");
         [self updateUI];
         return;
     }
-    self.actionMessage = [NSString stringWithFormat:@"正在立即续跑 %@...", watchId];
+    self.actionMessage = [NSString stringWithFormat:TJLoc(@"msg.running_watch"), watchId];
     [self updateUI];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -470,7 +480,7 @@
         if (launched) [t waitUntilExit];
         BOOL ok = launched && (t.terminationStatus == 0);
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self showActionMessage:(ok ? @"立即续跑已执行" : @"立即续跑失败") autoDismiss:YES];
+            [self showActionMessage:(ok ? TJLoc(@"msg.run_ok") : TJLoc(@"msg.run_fail")) autoDismiss:YES];
             [self refreshQuotas];
         });
     });
@@ -479,7 +489,7 @@
 - (void)popoverDidRequestPauseWatch:(NSString *)watchId {
     NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-pause", watchId]];
     if (!t) {
-        self.actionMessage = @"未找到内置 juicer 或 uv 命令";
+        self.actionMessage = TJLoc(@"msg.no_juicer");
         [self updateUI];
         return;
     }
@@ -488,7 +498,7 @@
         if (launched) [t waitUntilExit];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.watches = TJLoadActiveWatches();
-            [self showActionMessage:@"已暂停该会话托管" autoDismiss:YES];
+            [self showActionMessage:TJLoc(@"msg.paused_watch") autoDismiss:YES];
         });
     });
 }
@@ -496,7 +506,7 @@
 - (void)performConfirmedSelfUpdateForTag:(NSString *)latTag version:(NSString *)latVer releaseURL:(NSString *)relUrl {
     NSTask *t = [self makeJuicerTaskWithArguments:@[@"update", @"--yes", @"--json", @"--tag", latTag]];
     if (!t) {
-        [self showActionMessage:@"未找到内置 juicer 命令，正在打开发布页" autoDismiss:YES];
+        [self showActionMessage:TJLoc(@"msg.no_juicer_open_release") autoDismiss:YES];
         NSURL *u = [NSURL URLWithString:relUrl];
         if (u) [[NSWorkspace sharedWorkspace] openURL:u];
         return;
@@ -508,7 +518,7 @@
     }
     t.environment = env;
 
-    [self showActionMessage:[NSString stringWithFormat:@"正在下载并校验 v%@，请稍候...", latVer] autoDismiss:NO];
+    [self showActionMessage:[NSString stringWithFormat:TJLoc(@"msg.downloading_update"), latVer] autoDismiss:NO];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSPipe *p = [NSPipe pipe];
         t.standardOutput = p;
@@ -524,13 +534,13 @@
         BOOL ok = [res isKindOfClass:[NSDictionary class]] && [res[@"ok"] boolValue];
         NSString *errMsg = ([res isKindOfClass:[NSDictionary class]] && [res[@"error"] isKindOfClass:[NSString class]])
             ? res[@"error"]
-            : @"自动更新失败，请前往发布页手动下载";
+            : TJLoc(@"msg.update_fail_default");
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (ok) {
-                [self showActionMessage:[NSString stringWithFormat:@"校验完成，正在替换为 v%@ 并重启...", latVer] autoDismiss:NO];
+                [self showActionMessage:[NSString stringWithFormat:TJLoc(@"msg.update_restarting"), latVer] autoDismiss:NO];
             } else {
-                [self showActionMessage:[NSString stringWithFormat:@"更新失败：%@", errMsg] autoDismiss:YES];
+                [self showActionMessage:[NSString stringWithFormat:TJLoc(@"msg.update_fail_fmt"), errMsg] autoDismiss:YES];
             }
         });
     });
@@ -539,10 +549,10 @@
 - (void)popoverDidRequestCheckUpdates {
     NSTask *t = [self makeJuicerTaskWithArguments:@[@"check-update", @"--json"]];
     if (!t) {
-        [self showActionMessage:@"未找到内置 juicer 命令" autoDismiss:YES];
+        [self showActionMessage:TJLoc(@"msg.no_juicer") autoDismiss:YES];
         return;
     }
-    [self showActionMessage:@"正在检查新版本..." autoDismiss:NO];
+    [self showActionMessage:TJLoc(@"msg.checking_update") autoDismiss:NO];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSPipe *p = [NSPipe pipe];
         t.standardOutput = p;
@@ -556,7 +566,7 @@
         } @catch (NSException *ignored) {}
         NSDictionary *info = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         BOOL hasUpdate = [info isKindOfClass:[NSDictionary class]] && [info[@"has_update"] boolValue];
-        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.2.11") : @"0.2.11";
+        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.3.0") : @"0.3.0";
         NSString *latVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_version"] ?: curVer) : curVer;
         NSString *latTag = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_tag"] ?: [@"v" stringByAppendingString:latVer]) : [@"v" stringByAppendingString:latVer];
         NSString *relUrl = [info isKindOfClass:[NSDictionary class]] ? (info[@"release_url"] ?: @"") : @"";
@@ -564,15 +574,15 @@
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (hasUpdate) {
-                [self showActionMessage:[NSString stringWithFormat:@"发现新版本 v%@（当前 v%@）", latVer, curVer] autoDismiss:YES];
+                [self showActionMessage:[NSString stringWithFormat:TJLoc(@"msg.found_update"), latVer, curVer] autoDismiss:YES];
                 [NSApp activateIgnoringOtherApps:YES];
                 NSAlert *alert = [[NSAlert alloc] init];
                 alert.alertStyle = NSAlertStyleInformational;
-                alert.messageText = [NSString stringWithFormat:@"发现新版本 v%@", latVer];
-                alert.informativeText = [NSString stringWithFormat:@"当前版本：v%@\n最新版本：v%@\n\n是否立即下载、SHA256 校验并自动替换更新？\n更新完成后将自动重启 TokenJuicer。", curVer, latVer];
-                [alert addButtonWithTitle:@"立即下载并更新"];
-                [alert addButtonWithTitle:@"打开 GitHub 发布页"];
-                [alert addButtonWithTitle:@"稍后"];
+                alert.messageText = [NSString stringWithFormat:TJLoc(@"alert.update_title"), latVer];
+                alert.informativeText = [NSString stringWithFormat:TJLoc(@"alert.update_body"), curVer, latVer];
+                [alert addButtonWithTitle:TJLoc(@"alert.btn_update")];
+                [alert addButtonWithTitle:TJLoc(@"alert.btn_releases")];
+                [alert addButtonWithTitle:TJLoc(@"alert.btn_later")];
                 NSModalResponse resp = [alert runModal];
                 if (resp == NSAlertFirstButtonReturn) {
                     [self performConfirmedSelfUpdateForTag:latTag version:latVer releaseURL:relUrl];
@@ -581,9 +591,9 @@
                     if (u) [[NSWorkspace sharedWorkspace] openURL:u];
                 }
             } else if (hasErr) {
-                [self showActionMessage:@"检查更新失败，请稍后重试" autoDismiss:YES];
+                [self showActionMessage:TJLoc(@"msg.check_update_fail") autoDismiss:YES];
             } else {
-                [self showActionMessage:[NSString stringWithFormat:@"当前已是最新版本 (v%@)", curVer] autoDismiss:YES];
+                [self showActionMessage:[NSString stringWithFormat:TJLoc(@"msg.up_to_date"), curVer] autoDismiss:YES];
             }
         });
     });

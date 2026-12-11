@@ -13,8 +13,10 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from token_juicer import __version__
 from token_juicer.config import JuicerConfig
 from token_juicer.engine import JuicerEngine
+from token_juicer.i18n import SUPPORTED_LANGUAGE_SETTINGS, t
 from token_juicer.models import GoalItem, PoolId, RecipeType, TaskPriority, WatchMode, WatchStatus
 from token_juicer.recipes import enqueue_recipe
 from token_juicer.report import generate_morning_report
@@ -122,6 +124,10 @@ class UpdateBillingSettingsRequest(BaseModel):
     antigravity_billing_day: Optional[int] = None
 
 
+class UpdateLanguageSettingsRequest(BaseModel):
+    language: str
+
+
 class InstallSidecarRequest(BaseModel):
     ssh_host: Optional[str] = None
 
@@ -172,7 +178,7 @@ def create_app(
             if worker is not None:
                 worker.join(timeout=2.0)
 
-    app = FastAPI(title="TokenJuicer Local Dashboard", version="0.2.11", lifespan=_lifespan)
+    app = FastAPI(title="TokenJuicer Local Dashboard", version=__version__, lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -216,6 +222,8 @@ def create_app(
             "dry_run": engine.dry_run,
             "human_active": human_active,
             "visible_pools": [p.value for p in engine.config.effective_visible_pools()],
+            "language": engine.config.language,
+            "effective_language": engine.config.effective_language(),
             "pools": pool_cards,
         }
 
@@ -534,6 +542,28 @@ def create_app(
                 setattr(engine.config, attr, day)
         engine.config.save_billing_settings()
         return _billing_settings_payload()
+
+    @app.get("/api/settings/language")
+    def get_language_settings() -> dict:
+        return {
+            "language": engine.config.language,
+            "effective_language": engine.config.effective_language(),
+        }
+
+    @app.patch("/api/settings/language")
+    def update_language_settings(req: UpdateLanguageSettingsRequest) -> dict:
+        raw = (req.language or "").strip().lower()
+        if raw not in SUPPORTED_LANGUAGE_SETTINGS:
+            raise HTTPException(
+                status_code=400,
+                detail=t("api.err.invalid_language", engine.config.effective_language()),
+            )
+        engine.config.language = raw
+        engine.config.save_language()
+        return {
+            "language": engine.config.language,
+            "effective_language": engine.config.effective_language(),
+        }
 
     @app.get("/api/usage")
     def get_usage(sync: bool = True) -> dict:

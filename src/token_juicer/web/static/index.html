@@ -208,23 +208,36 @@
     <header>
       <div>
         <h1>
-          <span>🍹 TokenJuicer · 额度监控 &amp; 断点续跑</span>
+          <span data-i18n="header.title">🍹 TokenJuicer · 额度监控 &amp; 断点续跑</span>
           <span id="version-badge" class="badge" style="font-weight:500"></span>
         </h1>
-        <div class="sub" id="sys-meta">加载中...</div>
+        <div class="sub" id="sys-meta" data-i18n="common.loading">加载中...</div>
       </div>
       <div class="controls">
-        <button id="btn-probe" onclick="runProbe(this)">🔍 同步额度</button>
-        <button id="btn-watch-tick" class="btn-green" onclick="runWatchTick(this)">⚡ 检查续跑</button>
-        <button class="btn-ghost" onclick="toggleJudgeSettings()">⚙️ 设置</button>
-        <button onclick="refresh()">🔄 刷新</button>
+        <button id="btn-probe" onclick="runProbe(this)" data-i18n="btn.sync_quota">🔍 同步额度</button>
+        <button id="btn-watch-tick" class="btn-green" onclick="runWatchTick(this)" data-i18n="btn.check_resume">⚡ 检查续跑</button>
+        <button id="btn-lang-toggle" class="btn-ghost" onclick="toggleQuickLanguage()" title="Switch language">🌐 EN</button>
+        <button class="btn-ghost" onclick="toggleJudgeSettings()" data-i18n="btn.settings">⚙️ 设置</button>
+        <button onclick="refresh()" data-i18n="btn.refresh">🔄 刷新</button>
       </div>
     </header>
 
     <div class="card" id="judge-settings-panel" style="display:none;margin-bottom:16px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <h3 style="margin:0">🎛️ 显示额度池配置（同步到 macOS 菜单栏与 Windows 托盘）</h3>
-        <button type="button" class="btn-sm btn-ghost" onclick="toggleJudgeSettings()">收起</button>
+        <h3 style="margin:0" data-i18n="settings.lang.title">🌐 界面语言（同步到 macOS 菜单栏与 Windows 托盘）</h3>
+        <button type="button" class="btn-sm btn-ghost" onclick="toggleJudgeSettings()" data-i18n="btn.collapse">收起</button>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--border)">
+        <span class="sub" style="margin:0" data-i18n="settings.lang.desc">默认跟随操作系统语言；手动切换后立即生效并写入 ~/.token_juicer/config.toml。</span>
+        <select id="cfg_language" onchange="saveLanguageSetting(this.value)" style="width:auto;min-width:170px">
+          <option value="auto" data-i18n="settings.lang.auto">跟随系统 (Auto)</option>
+          <option value="zh">简体中文</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+
+      <div style="margin-bottom:8px">
+        <h3 style="margin:0;font-size:0.95rem" data-i18n="settings.pools.title">🎛️ 显示额度池配置（同步到 macOS 菜单栏与 Windows 托盘）</h3>
       </div>
       <div id="cfg_visible_pools_box" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:10px">
         <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer"><input type="checkbox" class="cfg-pool-cb" value="codex_5h" checked style="width:auto;margin:0" /> Codex (OpenAI)</label>
@@ -232,97 +245,97 @@
         <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer"><input type="checkbox" class="cfg-pool-cb" value="antigravity_3p" checked style="width:auto;margin:0" /> Antigravity Claude/GPT (Google)</label>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--border)">
-        <span class="sub" style="margin:0">至少保留 1 个额度池；隐藏仅影响面板展示，不会停止已创建的续跑托管。</span>
-        <button type="button" class="btn-sm btn-green" onclick="saveDisplaySettings(this)">💾 保存显示设置</button>
+        <span class="sub" style="margin:0" data-i18n="settings.pools.desc">至少保留 1 个额度池；隐藏仅影响面板展示，不会停止已创建的续跑托管。</span>
+        <button type="button" class="btn-sm btn-green" onclick="saveDisplaySettings(this)" data-i18n="settings.pools.save">💾 保存显示设置</button>
       </div>
 
       <div style="margin-bottom:8px">
-        <h3 style="margin:0;font-size:0.95rem">💰 订阅周期与回本设置（可选，不写死套餐；未填续费日默认按近 30 天统计）</h3>
+        <h3 style="margin:0;font-size:0.95rem" data-i18n="settings.billing.title">💰 订阅周期与回本设置（可选，不写死套餐；未填续费日默认按近 30 天统计）</h3>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
         <div style="padding:10px;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid var(--border)">
           <div style="font-weight:600;font-size:0.86rem;margin-bottom:6px">Codex (OpenAI)</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
             <div>
-              <label style="margin-top:0">月订阅费 (USD)</label>
-              <input id="cfg_codex_fee" type="number" step="0.5" min="0" placeholder="例如 20 或 200" />
+              <label style="margin-top:0" data-i18n="settings.billing.fee">月订阅费 (USD)</label>
+              <input id="cfg_codex_fee" type="number" step="0.5" min="0" data-i18n-placeholder="settings.billing.codex_fee_ph" placeholder="例如 20 或 200" />
             </div>
             <div>
-              <label style="margin-top:0">每月续费日 (1–31)</label>
-              <input id="cfg_codex_bday" type="number" min="1" max="31" placeholder="留空按近 30 天" />
+              <label style="margin-top:0" data-i18n="settings.billing.bday">每月续费日 (1–31)</label>
+              <input id="cfg_codex_bday" type="number" min="1" max="31" data-i18n-placeholder="settings.billing.bday_ph" placeholder="留空按近 30 天" />
             </div>
           </div>
         </div>
         <div style="padding:10px;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid var(--border)">
-          <div style="font-weight:600;font-size:0.86rem;margin-bottom:6px">Antigravity (Google · 合并两池算回本)</div>
+          <div style="font-weight:600;font-size:0.86rem;margin-bottom:6px" data-i18n="settings.billing.agy_title">Antigravity (Google · 合并两池算回本)</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
             <div>
-              <label style="margin-top:0">月订阅费 (USD)</label>
-              <input id="cfg_agy_fee" type="number" step="0.5" min="0" placeholder="例如 19.99" />
+              <label style="margin-top:0" data-i18n="settings.billing.fee">月订阅费 (USD)</label>
+              <input id="cfg_agy_fee" type="number" step="0.5" min="0" data-i18n-placeholder="settings.billing.agy_fee_ph" placeholder="例如 19.99" />
             </div>
             <div>
-              <label style="margin-top:0">每月续费日 (1–31)</label>
-              <input id="cfg_agy_bday" type="number" min="1" max="31" placeholder="留空按近 30 天" />
+              <label style="margin-top:0" data-i18n="settings.billing.bday">每月续费日 (1–31)</label>
+              <input id="cfg_agy_bday" type="number" min="1" max="31" data-i18n-placeholder="settings.billing.bday_ph" placeholder="留空按近 30 天" />
             </div>
           </div>
         </div>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--border)">
-        <span class="sub" style="margin:0">等效 API 费用优先同步 LiteLLM 开源价格库（离线自动回退内置价目表），含缓存折扣与 &gt;200K 阶梯价；留空月费则仅展示 Token 与参考价值。</span>
-        <button type="button" class="btn-sm btn-green" onclick="saveBillingSettings(this)">💾 保存订阅周期</button>
+        <span class="sub" style="margin:0" data-i18n="settings.billing.desc">等效 API 费用优先同步 LiteLLM 开源价格库（离线自动回退内置价目表），含缓存折扣与 &gt;200K 阶梯价；留空月费则仅展示 Token 与参考价值。</span>
+        <button type="button" class="btn-sm btn-green" onclick="saveBillingSettings(this)" data-i18n="settings.billing.save">💾 保存订阅周期</button>
       </div>
 
       <div style="margin-bottom:8px">
-        <h3 style="margin:0;font-size:0.95rem">⚙️ 自主托管 · L2 裁判模型配置（严格不跨池，默认不启用高价模型）</h3>
+        <h3 style="margin:0;font-size:0.95rem" data-i18n="settings.judge.title">⚙️ 自主托管 · L2 裁判模型配置（严格不跨池，默认不启用高价模型）</h3>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr 180px;gap:10px">
         <div>
-          <label style="margin-top:0">Antigravity 裁判模型</label>
+          <label style="margin-top:0" data-i18n="settings.judge.agy">Antigravity 裁判模型</label>
           <select id="cfg_agy_judge">
-            <option value="">未配置（停下后需人工确认）</option>
+            <option value="" data-i18n="settings.judge.none">未配置（停下后需人工确认）</option>
           </select>
         </div>
         <div>
-          <label style="margin-top:0">Codex 裁判模型</label>
+          <label style="margin-top:0" data-i18n="settings.judge.codex">Codex 裁判模型</label>
           <select id="cfg_codex_judge" onchange="onCodexJudgeSelectChange()">
-            <option value="">未配置（停下后需人工确认）</option>
+            <option value="" data-i18n="settings.judge.none">未配置（停下后需人工确认）</option>
           </select>
-          <input id="cfg_codex_judge_custom" style="display:none;margin-top:6px" placeholder="输入自定义 Codex 模型 ID（如 gpt-5.1-codex-mini）" />
+          <input id="cfg_codex_judge_custom" style="display:none;margin-top:6px" data-i18n-placeholder="settings.judge.custom_ph" placeholder="输入自定义 Codex 模型 ID（如 gpt-5.1-codex-mini）" />
         </div>
         <div>
-          <label style="margin-top:0">自动推进置信度阈值</label>
+          <label style="margin-top:0" data-i18n="settings.judge.conf">自动推进置信度阈值</label>
           <input id="cfg_judge_conf" type="number" step="0.05" min="0.5" max="1.0" value="0.85" />
         </div>
       </div>
       <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <span class="sub" style="margin:0">建议为 Antigravity 选用轻量级模型（如 gemini-4-hydrogen-low）；未配置时触发 Fail-Closed 需人工确认。</span>
-        <button type="button" class="btn-sm btn-green" onclick="saveJudgeSettings(this)">💾 保存裁判配置</button>
+        <span class="sub" style="margin:0" data-i18n="settings.judge.desc">建议为 Antigravity 选用轻量级模型（如 gemini-4-hydrogen-low）；未配置时触发 Fail-Closed 需人工确认。</span>
+        <button type="button" class="btn-sm btn-green" onclick="saveJudgeSettings(this)" data-i18n="settings.judge.save">💾 保存裁判配置</button>
       </div>
 
       <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
-        <h3 style="margin:0 0 8px 0;font-size:0.95rem">🔗 客户端 CLI 路径覆盖（自定义安装目录时填写，留空则自动探测）</h3>
+        <h3 style="margin:0 0 8px 0;font-size:0.95rem" data-i18n="settings.bin.title">🔗 客户端 CLI 路径覆盖（自定义安装目录时填写，留空则自动探测）</h3>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
           <div>
-            <label style="margin-top:0">Codex CLI 路径</label>
-            <input id="cfg_codex_bin" placeholder="留空自动探测，例如 D:\\Tools\\codex.exe 或 /custom/bin/codex" />
-            <div class="sub" id="cfg_codex_detected" style="margin-top:4px;word-break:break-all">自动探测中...</div>
+            <label style="margin-top:0" data-i18n="settings.bin.codex">Codex CLI 路径</label>
+            <input id="cfg_codex_bin" data-i18n-placeholder="settings.bin.codex_ph" placeholder="留空自动探测，例如 D:\\Tools\\codex.exe 或 /custom/bin/codex" />
+            <div class="sub" id="cfg_codex_detected" style="margin-top:4px;word-break:break-all" data-i18n="settings.bin.detecting">自动探测中...</div>
           </div>
           <div>
-            <label style="margin-top:0">Antigravity (agy) CLI 路径</label>
-            <input id="cfg_agy_bin" placeholder="留空自动探测，例如 D:\\Tools\\agy.exe 或 /custom/bin/agy" />
-            <div class="sub" id="cfg_agy_detected" style="margin-top:4px;word-break:break-all">自动探测中...</div>
+            <label style="margin-top:0" data-i18n="settings.bin.agy">Antigravity (agy) CLI 路径</label>
+            <input id="cfg_agy_bin" data-i18n-placeholder="settings.bin.agy_ph" placeholder="留空自动探测，例如 D:\\Tools\\agy.exe 或 /custom/bin/agy" />
+            <div class="sub" id="cfg_agy_detected" style="margin-top:4px;word-break:break-all" data-i18n="settings.bin.detecting">自动探测中...</div>
           </div>
         </div>
         <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="sub" id="cfg_bin_hint" style="margin:0">保存到 ~/.token_juicer/config.toml，macOS 菜单栏与 Windows 托盘自动共用。</span>
-          <button type="button" class="btn-sm btn-green" onclick="saveBinarySettings(this)">💾 保存路径并重新探测</button>
+          <span class="sub" id="cfg_bin_hint" style="margin:0" data-i18n="settings.bin.desc">保存到 ~/.token_juicer/config.toml，macOS 菜单栏与 Windows 托盘自动共用。</span>
+          <button type="button" class="btn-sm btn-green" onclick="saveBinarySettings(this)" data-i18n="settings.bin.save">💾 保存路径并重新探测</button>
         </div>
       </div>
     </div>
 
     <div class="onboard-banner" id="onboard-banner">
       <div class="onboard-items" id="onboard-content"></div>
-      <button class="btn-sm btn-ghost" onclick="dismissOnboarding()">知道了</button>
+      <button class="btn-sm btn-ghost" onclick="dismissOnboarding()" data-i18n="btn.dismiss">知道了</button>
     </div>
 
     <section class="grid-3" id="pools-grid"></section>
@@ -331,8 +344,8 @@
     <section class="grid-2" style="margin-bottom:18px">
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-          <h3 style="margin:0">🎯 选择产品与会话 · 断点续跑</h3>
-          <button type="button" class="btn-sm" onclick="loadSessions(true)">🔄 刷新</button>
+          <h3 style="margin:0" data-i18n="sessions.heading">🎯 选择产品与会话 · 断点续跑</h3>
+          <button type="button" class="btn-sm" onclick="loadSessions(true)" data-i18n="btn.refresh">🔄 刷新</button>
         </div>
 
         <div class="seg-tabs">
@@ -341,28 +354,28 @@
         </div>
 
         <div class="filter-bar">
-          <input id="sess-search" placeholder="搜索会话标题或目录..." oninput="renderSessionsList()" />
+          <input id="sess-search" data-i18n-placeholder="sessions.search_ph" placeholder="搜索会话标题或目录..." oninput="renderSessionsList()" />
           <div class="pill-group">
-            <button type="button" class="pill-btn active" id="scope-all" onclick="setScope('all')">全部</button>
-            <button type="button" class="pill-btn" id="scope-local" onclick="setScope('local')">本机</button>
+            <button type="button" class="pill-btn active" id="scope-all" onclick="setScope('all')" data-i18n="sessions.scope.all">全部</button>
+            <button type="button" class="pill-btn" id="scope-local" onclick="setScope('local')" data-i18n="sessions.scope.local">本机</button>
             <button type="button" class="pill-btn" id="scope-ssh" onclick="setScope('ssh')">SSH</button>
           </div>
         </div>
 
-        <div id="sessions-list" class="sess-scroll">加载本机会话中...</div>
+        <div id="sessions-list" class="sess-scroll" data-i18n="sessions.loading">加载本机会话中...</div>
 
         <form id="watch-form" onsubmit="submitWatch(event)">
           <div class="selected-pill" id="selected-banner">
-            <span style="color:var(--muted)">请在上方点击选择一条要托管的对话</span>
+            <span style="color:var(--muted)" data-i18n="form.select_hint">请在上方点击选择一条要托管的对话</span>
           </div>
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
             <div>
-              <label>会话标题</label>
-              <input id="w_title" required placeholder="选择会话后自动回填" />
+              <label data-i18n="form.title">会话标题</label>
+              <input id="w_title" required data-i18n-placeholder="form.title_ph" placeholder="选择会话后自动回填" />
             </div>
             <div>
-              <label>目标额度池</label>
+              <label data-i18n="form.pool">目标额度池</label>
               <select id="w_pool">
                 <option value="codex_5h">Codex · OpenAI</option>
                 <option value="antigravity_gemini">Antigravity · Gemini (Google)</option>
@@ -371,122 +384,646 @@
             </div>
           </div>
 
-          <label>托管模式</label>
+          <label data-i18n="form.mode">托管模式</label>
           <select id="w_mode" onchange="onWatchModeChange()">
-            <option value="single">单次断点续跑（发一次继续即完成）</option>
-            <option value="autonomous">持续自主托管（自动评审并推进直到全部完成）</option>
+            <option value="single" data-i18n="form.mode.single">单次断点续跑（发一次继续即完成）</option>
+            <option value="autonomous" data-i18n="form.mode.auto">持续自主托管（自动评审并推进直到全部完成）</option>
           </select>
 
           <div id="autonomous-goal-box" style="display:none;margin-top:6px;padding:10px;border-radius:10px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.25)">
             <div style="display:flex;justify-content:space-between;align-items:center">
-              <label style="margin:0">托管目标清单（每行一项，选会话后自动提炼）</label>
-              <button type="button" class="btn-sm" onclick="extractGoalForSelection(this)">🔄 重新提炼</button>
+              <label style="margin:0" data-i18n="form.goals">托管目标清单（每行一项，选会话后自动提炼）</label>
+              <button type="button" class="btn-sm" onclick="extractGoalForSelection(this)" data-i18n="form.reextract">🔄 重新提炼</button>
             </div>
-            <textarea id="w_goal_items" style="min-height:68px;margin-top:6px" placeholder="选中会话后将自动提炼任务目标，也可手动增删修改..."></textarea>
-            <label style="margin-top:6px">客观验证命令（可选，例如 uv run pytest -q）</label>
-            <input id="w_verify_cmd" placeholder="留空则跳过命令门禁，直接由裁判评审" />
+            <textarea id="w_goal_items" style="min-height:68px;margin-top:6px" data-i18n-placeholder="form.goals_ph" placeholder="选中会话后将自动提炼任务目标，也可手动增删修改..."></textarea>
+            <label style="margin-top:6px" data-i18n="form.verify_cmd">客观验证命令（可选，例如 uv run pytest -q）</label>
+            <input id="w_verify_cmd" data-i18n-placeholder="form.verify_cmd_ph" placeholder="留空则跳过命令门禁，直接由裁判评审" />
           </div>
 
-          <label>额度恢复后自动发送的指令</label>
-          <textarea id="w_prompt" required style="min-height:54px">额度已重置，请基于当前进度继续完成刚才未完成的任务。</textarea>
+          <label data-i18n="form.prompt">额度恢复后自动发送的指令</label>
+          <textarea id="w_prompt" required style="min-height:54px" oninput="promptTouched = true">额度已重置，请基于当前进度继续完成刚才未完成的任务。</textarea>
 
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:4px">
             <div>
-              <label title="目标额度池 5 小时剩余额度至少达到该百分比时才触发续跑">5h 剩余 ≥ (%)</label>
+              <label data-i18n="form.min_5h" data-i18n-title="form.min_5h_tip" title="目标额度池 5 小时剩余额度至少达到该百分比时才触发续跑">5h 剩余 ≥ (%)</label>
               <input id="w_min_pct" type="number" min="0" max="100" value="15" />
             </div>
             <div>
-              <label title="目标额度池 7 天周剩余额度至少达到该百分比时才触发续跑">7d 周剩余 ≥ (%)</label>
+              <label data-i18n="form.min_7d" data-i18n-title="form.min_7d_tip" title="目标额度池 7 天周剩余额度至少达到该百分比时才触发续跑">7d 周剩余 ≥ (%)</label>
               <input id="w_min_weekly_pct" type="number" min="0" max="100" value="1" />
             </div>
             <div>
-              <label>最大续跑次数</label>
+              <label data-i18n="form.max_resumes">最大续跑次数</label>
               <input id="w_max_resumes" type="number" min="1" max="20" value="5" />
             </div>
           </div>
 
           <details class="adv">
-            <summary>高级选项（手动修改 Session ID / 来源通道 / 工作目录）</summary>
+            <summary data-i18n="form.advanced">高级选项（手动修改 Session ID / 来源通道 / 工作目录）</summary>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">
               <div>
-                <label>会话 ID</label>
+                <label data-i18n="form.session_id">会话 ID</label>
                 <input id="w_session_id" required placeholder="Session UUID" />
               </div>
               <div>
-                <label>来源通道</label>
+                <label data-i18n="form.provider">来源通道</label>
                 <select id="w_provider">
-                  <option value="codex">Codex 桌面端</option>
-                  <option value="antigravity_desktop">Antigravity 桌面端</option>
+                  <option value="codex" data-i18n="provider.codex">Codex 桌面端</option>
+                  <option value="antigravity_desktop" data-i18n="provider.agy_desktop">Antigravity 桌面端</option>
                   <option value="agy_cli">Antigravity CLI</option>
                 </select>
               </div>
             </div>
-            <label>工作目录（可选）</label>
+            <label data-i18n="form.cwd">工作目录（可选）</label>
             <input id="w_cwd" placeholder="/Users/..." />
-            <label>SSH 远程主机（自动填充，本地会话留空）</label>
-            <input id="w_ssh_host" placeholder="例如 user@203.0.113.10 或 my-dev-box" />
+            <label data-i18n="form.ssh_host">SSH 远程主机（自动填充，本地会话留空）</label>
+            <input id="w_ssh_host" data-i18n-placeholder="form.ssh_host_ph" placeholder="例如 user@203.0.113.10 或 my-dev-box" />
           </details>
 
           <div style="margin-top:12px">
-            <button id="btn-submit-watch" type="submit" class="btn-amber" style="width:100%">⏳ 加入断点续跑托管</button>
+            <button id="btn-submit-watch" type="submit" class="btn-amber" style="width:100%" data-i18n="form.submit">⏳ 加入断点续跑托管</button>
           </div>
         </form>
       </div>
 
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <h3 style="margin:0">⏳ 续跑托管队列</h3>
-          <button type="button" class="btn-sm btn-green" onclick="runWatchTick(this)">⚡ 检查续跑</button>
+          <h3 style="margin:0" data-i18n="watches.heading">⏳ 续跑托管队列</h3>
+          <button type="button" class="btn-sm btn-green" onclick="runWatchTick(this)" data-i18n="btn.check_resume">⚡ 检查续跑</button>
         </div>
-        <div id="watches-list">加载中...</div>
+        <div id="watches-list" data-i18n="common.loading">加载中...</div>
       </div>
     </section>
-
-
   </div>
   <div class="toast" id="toast"></div>
 
   <script>
+    const I18N = {
+      zh: {
+        "page.title": "🍹 TokenJuicer · 额度监控与断点续跑台",
+        "header.title": "🍹 TokenJuicer · 额度监控 & 断点续跑",
+        "common.loading": "加载中...",
+        "common.not_started": "未开窗",
+        "btn.sync_quota": "🔍 同步额度",
+        "btn.check_resume": "⚡ 检查续跑",
+        "btn.settings": "⚙️ 设置",
+        "btn.refresh": "🔄 刷新",
+        "btn.collapse": "收起",
+        "btn.dismiss": "知道了",
+        "btn.cancel": "取消",
+        "btn.lang_toggle": "🌐 EN",
+        "btn.lang_toggle_tip": "Switch to English",
+        "settings.lang.title": "🌐 界面语言（同步到 macOS 菜单栏与 Windows 托盘）",
+        "settings.lang.desc": "默认跟随操作系统语言；手动切换后立即生效并写入 ~/.token_juicer/config.toml。",
+        "settings.lang.auto": "跟随系统 (Auto)",
+        "settings.lang.saved": "语言设置已保存",
+        "settings.lang.save_fail": "保存语言设置失败",
+        "settings.pools.title": "🎛️ 显示额度池配置（同步到 macOS 菜单栏与 Windows 托盘）",
+        "settings.pools.desc": "至少保留 1 个额度池；隐藏仅影响面板展示，不会停止已创建的续跑托管。",
+        "settings.pools.save": "💾 保存显示设置",
+        "settings.pools.min_one": "请至少勾选 1 个额度池",
+        "settings.pools.saved": "显示设置已保存（菜单栏与托盘刷新后自动同步）",
+        "settings.pools.save_fail": "保存显示设置失败",
+        "settings.billing.title": "💰 订阅周期与回本设置（可选，不写死套餐；未填续费日默认按近 30 天统计）",
+        "settings.billing.agy_title": "Antigravity (Google · 合并两池算回本)",
+        "settings.billing.fee": "月订阅费 (USD)",
+        "settings.billing.bday": "每月续费日 (1–31)",
+        "settings.billing.codex_fee_ph": "例如 20 或 200",
+        "settings.billing.agy_fee_ph": "例如 19.99",
+        "settings.billing.bday_ph": "留空按近 30 天",
+        "settings.billing.desc": "等效 API 费用优先同步 LiteLLM 开源价格库（离线自动回退内置价目表），含缓存折扣与 >200K 阶梯价；留空月费则仅展示 Token 与参考价值。",
+        "settings.billing.save": "💾 保存订阅周期",
+        "settings.billing.saved": "订阅周期与月费已保存",
+        "settings.billing.save_fail": "保存订阅周期失败",
+        "settings.judge.title": "⚙️ 自主托管 · L2 裁判模型配置（严格不跨池，默认不启用高价模型）",
+        "settings.judge.agy": "Antigravity 裁判模型",
+        "settings.judge.codex": "Codex 裁判模型",
+        "settings.judge.none": "未配置（停下后需人工确认）",
+        "settings.judge.custom": "自定义模型 ID...",
+        "settings.judge.custom_ph": "输入自定义 Codex 模型 ID（如 gpt-5.1-codex-mini）",
+        "settings.judge.conf": "自动推进置信度阈值",
+        "settings.judge.desc": "建议为 Antigravity 选用轻量级模型（如 gemini-4-hydrogen-low）；未配置时触发 Fail-Closed 需人工确认。",
+        "settings.judge.save": "💾 保存裁判配置",
+        "settings.judge.saved": "裁判模型配置已保存",
+        "settings.judge.save_fail": "保存裁判配置失败",
+        "settings.bin.title": "🔗 客户端 CLI 路径覆盖（自定义安装目录时填写，留空则自动探测）",
+        "settings.bin.codex": "Codex CLI 路径",
+        "settings.bin.agy": "Antigravity (agy) CLI 路径",
+        "settings.bin.codex_ph": "留空自动探测，例如 D:\\Tools\\codex.exe 或 /custom/bin/codex",
+        "settings.bin.agy_ph": "留空自动探测，例如 D:\\Tools\\agy.exe 或 /custom/bin/agy",
+        "settings.bin.detecting": "自动探测中...",
+        "settings.bin.detected": "当前生效：{path}",
+        "settings.bin.not_detected_codex": "当前状态：未检测到（可粘贴 codex 可执行文件完整路径）",
+        "settings.bin.not_detected_agy": "当前状态：未检测到（可粘贴 agy 可执行文件完整路径）",
+        "settings.bin.desc": "保存到 ~/.token_juicer/config.toml，macOS 菜单栏与 Windows 托盘自动共用。",
+        "settings.bin.save": "💾 保存路径并重新探测",
+        "settings.bin.saving": "保存并探测中...",
+        "settings.bin.saved": "CLI 路径已保存并重新同步额度",
+        "settings.bin.save_fail": "保存路径失败，请检查文件是否存在",
+        "sys.human_active": "当前正在使用电脑（后台自动避让）",
+        "sys.idle": "当前空闲（可随时执行托管）",
+        "sys.updated_at": "更新于 {time}",
+        "ver.new_btn": "⬆️ 发现新版本 v{ver} · 一键更新",
+        "ver.release_page": "发布页 ↗",
+        "ver.release_tip": "打开发布页",
+        "ver.up_to_date": "当前已是最新版本",
+        "ver.confirm": "发现新版本 v{latest}（当前 v{current}）。\n\n是否立即下载、校验并自动替换更新？更新完成后 TokenJuicer 将自动重启。",
+        "ver.downloading": "下载校验中...",
+        "ver.update_fail": "自动更新失败：{err}",
+        "ver.update_fail_default": "请前往发布页手动下载",
+        "ver.updating": "下载校验完成，正在替换并重启 TokenJuicer...",
+        "onboard.codex_missing": "Codex 未检测到",
+        "onboard.codex_hint": "请确认已安装并登录 ChatGPT / Codex 桌面端",
+        "onboard.set_path": "手动指定路径",
+        "onboard.agy_missing": "Antigravity 未检测到",
+        "onboard.agy_hint": "请打开 Antigravity 桌面端，或",
+        "onboard.set_agy_path": "手动指定 agy 路径",
+        "onboard.sidecar_missing": "Antigravity 续跑桥未安装",
+        "onboard.sidecar_install_btn": "一键安装续跑桥",
+        "onboard.sidecar_disabled": "Antigravity 续跑桥未启用",
+        "onboard.sidecar_enable_hint": "请在 Antigravity 左侧 <b>Automations</b> 面板启用「TokenJuicer 续跑桥」",
+        "sidecar.installing": "安装中...",
+        "sidecar.install_fail": "安装失败，请检查权限",
+        "sidecar.ready": "续跑桥已就绪",
+        "sidecar.installed_hint": "已安装！请在 Antigravity 的 Automations 中启用「TokenJuicer 续跑桥」",
+        "sidecar.deploying": "部署中...",
+        "sidecar.remote_fail": "远程部署失败 ({host})",
+        "sidecar.remote_ok": "已部署到 {host}，请在远端 Antigravity 的 Automations 中启用「TokenJuicer 续跑桥」",
+        "pool.probe_tip": "探针: {src} · {drv}",
+        "pool.driver_ready": "执行通道已就绪",
+        "pool.driver_disconnected": "未连接客户端",
+        "pool.driver_not_ready": "执行通道未就绪",
+        "pool.local_est": "⚠️ 本地估算（非真实水位）",
+        "pool.local_est_tip": "未获取到原生额度探针读数，当前百分比为本地 SQLite 估算值",
+        "pool.live": "实时水位",
+        "pool.live_tip": "已通过原生探针获取真实水位",
+        "pool.weekly_clamped": "🔒 周额度耗尽",
+        "pool.win_5h_countdown": "5 小时重置倒计时",
+        "pool.win_7d_quota": "7 天周额度（{pace}）",
+        "pool.weekly_limit": "周上限",
+        "pool.daily_reset": "无（按日清零）",
+        "usage.title": "🔥 窗口消耗",
+        "usage.tab_cycle": "周期",
+        "usage.tip": "新输入 {fresh} · 缓存命中 {cached} · 输出 {output}",
+        "usage.cache_pct": "(缓存 {pct}%)",
+        "usage.approx_usd": "约 {usd}",
+        "usage.empty": "该窗口内暂无本地 Token 记录",
+        "payback.title": "💰 {name} · 订阅周期价值",
+        "payback.cycle_rem": "{label} · 剩 {days} 天",
+        "payback.cycle_no_bday": "{label}（未设续费日）",
+        "payback.paid": "🎉 已回本 {ratio}× · 净赚 {net}",
+        "payback.progress": "回本进度 {pct}% · 还差 {rem}",
+        "payback.set_fee": "填月费/续费日算回本 →",
+        "payback.sub_fee": " / 订阅 {fee}",
+        "payback.total_tok": "累计 <b>{tok}</b> tok",
+        "payback.cache_hit": " · 缓存命中 {pct}%",
+        "payback.equiv_usd": "等效 API 价值 ",
+        "payback.pricing_live": "参考价：LiteLLM 价格库（{n} 模型 · 含缓存与 >200K 阶梯价）",
+        "payback.pricing_builtin": "参考价：离线内置价目表（含缓存与 >200K 阶梯价）",
+        "sessions.heading": "🎯 选择产品与会话 · 断点续跑",
+        "sessions.search_ph": "搜索会话标题或目录...",
+        "sessions.scope.all": "全部",
+        "sessions.scope.local": "本机",
+        "sessions.loading": "加载本机会话中...",
+        "sessions.fetching": "正在拉取 {prod} 最近会话...",
+        "sessions.load_fail": "加载会话失败 (HTTP {status})",
+        "sessions.no_match": "没有匹配的会话，试试清空搜索词或切换「全部 / 本机 / SSH」。",
+        "sessions.empty": "该产品暂无会话记录，可展开下方“高级选项”手动填写 Session ID。",
+        "sessions.mode.agy_cli": "CLI 原会话接续",
+        "sessions.mode.codex": "原会话直投",
+        "sessions.mode.agy_online": "原会话直投 · 续跑桥在线",
+        "sessions.mode.agy_offline": "续跑桥未启用",
+        "sessions.local_tag": "本机",
+        "sessions.load_more": "＋ 加载更多（再拉取 10 条）",
+        "sessions.total": "共显示 {n} 条会话",
+        "sessions.today": "今天 {hm}",
+        "sessions.yesterday": "昨天 {hm}",
+        "form.select_hint": "请在上方点击选择一条要托管的对话",
+        "form.selected": "已选中：",
+        "form.deploy_remote": "部署远程续跑桥",
+        "form.title": "会话标题",
+        "form.title_ph": "选择会话后自动回填",
+        "form.pool": "目标额度池",
+        "form.mode": "托管模式",
+        "form.mode.single": "单次断点续跑（发一次继续即完成）",
+        "form.mode.auto": "持续自主托管（自动评审并推进直到全部完成）",
+        "form.goals": "托管目标清单（每行一项，选会话后自动提炼）",
+        "form.reextract": "🔄 重新提炼",
+        "form.goals_ph": "选中会话后将自动提炼任务目标，也可手动增删修改...",
+        "form.goals_extracting": "正在分析会话最近对话并提炼目标清单...",
+        "form.verify_cmd": "客观验证命令（可选，例如 uv run pytest -q）",
+        "form.verify_cmd_ph": "留空则跳过命令门禁，直接由裁判评审",
+        "form.prompt": "额度恢复后自动发送的指令",
+        "form.default_prompt": "额度已重置，请基于当前进度继续完成刚才未完成的任务。",
+        "form.min_5h": "5h 剩余 ≥ (%)",
+        "form.min_5h_tip": "目标额度池 5 小时剩余额度至少达到该百分比时才触发续跑",
+        "form.min_7d": "7d 周剩余 ≥ (%)",
+        "form.min_7d_tip": "目标额度池 7 天周剩余额度至少达到该百分比时才触发续跑",
+        "form.max_resumes": "最大续跑次数",
+        "form.advanced": "高级选项（手动修改 Session ID / 来源通道 / 工作目录）",
+        "form.session_id": "会话 ID",
+        "form.provider": "来源通道",
+        "provider.codex": "Codex 桌面端",
+        "provider.agy_desktop": "Antigravity 桌面端",
+        "form.cwd": "工作目录（可选）",
+        "form.ssh_host": "SSH 远程主机（自动填充，本地会话留空）",
+        "form.ssh_host_ph": "例如 user@203.0.113.10 或 my-dev-box",
+        "form.submit": "⏳ 加入断点续跑托管",
+        "watches.heading": "⏳ 续跑托管队列",
+        "watches.empty": "暂无托管续跑会话，在左侧选中一条对话即可加入。",
+        "watches.mode_auto": "🤖 自主托管",
+        "watches.mode_single": "🔁 单次续跑",
+        "watches.eta": " · 预计 {time}",
+        "watches.goal_progress": "🎯 目标进度 {done}/{total} 项：",
+        "watches.goal_text": "🎯 托管目标：{text}",
+        "watches.judge": "🧠 裁判 ({dec} · {conf}%): {reason}",
+        "watches.user_activity": "💬 检测到你在托管后有新对话，目标可能已变更",
+        "watches.reextract_goals": "🔄 重新提炼目标",
+        "watches.keep_old_goals": "沿用旧目标继续",
+        "watches.ignore": "忽略",
+        "watches.suggested_goals": "🆕 检测到对话中新增了 {n} 项用户目标：",
+        "watches.adopt_goals": "✅ 采纳并继续托管",
+        "watches.dismiss_and_done": "忽略并标为完成",
+        "watches.meta_session": "会话",
+        "watches.meta_trigger": "触发",
+        "watches.meta_resumed": "已续跑 {count}/{max} 次",
+        "watches.meta_gate": "门禁:",
+        "watches.edit.goals": "托管目标清单（每行一项）",
+        "watches.edit.sync_btn": "🔄 从最新对话重新提炼",
+        "watches.edit.goals_ph": "每行填写一条核心目标，或点击右上角从最新对话重新提炼...",
+        "watches.edit.prompt": "续跑指令",
+        "watches.edit.max": "最大次数",
+        "watches.edit.verify": "客观验证命令（可选）",
+        "watches.edit.verify_ph": "例如 uv run pytest -q",
+        "watches.edit.save_restart": "🚀 保存并开启新一轮",
+        "watches.edit.save": "💾 保存修改",
+        "watches.act.sync_restart": "🔄 同步新目标并续托",
+        "watches.act.run_now": "⚡ 立即续跑",
+        "watches.act.sync_goals": "🔄 同步目标",
+        "watches.act.edit": "✏️ 编辑",
+        "watches.act.complete": "✅ 标记完成",
+        "watches.act.resume": "▶ 恢复",
+        "watches.act.pause": "⏸ 暂停",
+        "watches.act.delete": "🗑 删除",
+        "busy.saving": "保存中...",
+        "busy.starting": "启动中...",
+        "busy.extracting": "提炼中...",
+        "busy.processing": "处理中...",
+        "busy.submitting": "提交中...",
+        "busy.checking": "检查中...",
+        "busy.resuming": "续跑中...",
+        "busy.syncing": "同步中...",
+        "toast.select_session_first": "请先选择一条会话",
+        "toast.click_session_first": "请先在上方会话列表中点击选择一条对话",
+        "toast.extract_fail": "目标提炼失败，可手动填写",
+        "toast.sync_goals_fail": "重新提炼目标失败，请手动修改",
+        "toast.sync_goals_ok": "已从最新对话提炼目标，请确认后保存",
+        "toast.op_fail": "操作失败",
+        "toast.ack_resumed": "已沿用旧目标并恢复托管",
+        "toast.ack_ignored": "已忽略新对话提示",
+        "toast.suggested_fail": "处理新目标失败",
+        "toast.suggested_adopted": "已采纳新目标并继续托管",
+        "toast.suggested_dismissed": "已忽略新增目标建议",
+        "toast.save_fail": "保存失败",
+        "toast.watch_restarted": "已更新目标并开启新一轮托管，正在后台检查...",
+        "toast.watch_updated": "已更新续跑配置",
+        "toast.watch_dedup": "该会话已在托管中，已更新并触发后台检查",
+        "toast.watch_created_auto": "已开启自主托管，正在后台检查首轮状态...",
+        "toast.watch_created_single": "已加入断点续跑托管，正在后台检查额度...",
+        "toast.watch_completed": "已标记托管完成",
+        "toast.tick_done": "检查完成（{n} 项）",
+        "toast.run_now_ok": "已触发立即续跑",
+        "toast.paused": "已暂停续跑",
+        "toast.resumed": "已恢复托管，正在后台重新检查...",
+        "toast.deleted": "已删除托管",
+        "toast.probe_triggered": "额度已同步，并自动触发了 {n} 个续跑任务",
+        "toast.probe_done": "额度同步完成（命中 {n} 个读数）",
+      },
+      en: {
+        "page.title": "🍹 TokenJuicer · Quota Monitor & Auto-Resume",
+        "header.title": "🍹 TokenJuicer · Quota Monitor & Auto-Resume",
+        "common.loading": "Loading...",
+        "common.not_started": "Idle",
+        "btn.sync_quota": "🔍 Sync Quotas",
+        "btn.check_resume": "⚡ Check Resume",
+        "btn.settings": "⚙️ Settings",
+        "btn.refresh": "🔄 Refresh",
+        "btn.collapse": "Close",
+        "btn.dismiss": "Got it",
+        "btn.cancel": "Cancel",
+        "btn.lang_toggle": "🌐 中文",
+        "btn.lang_toggle_tip": "切换为简体中文",
+        "settings.lang.title": "🌐 Language (synced with macOS Menu Bar & Windows Tray)",
+        "settings.lang.desc": "Follows your OS locale by default; changes apply immediately and save to ~/.token_juicer/config.toml.",
+        "settings.lang.auto": "Auto (System)",
+        "settings.lang.saved": "Language updated",
+        "settings.lang.save_fail": "Failed to save language",
+        "settings.pools.title": "🎛️ Visible Quota Pools (synced with macOS Menu Bar & Windows Tray)",
+        "settings.pools.desc": "Keep at least 1 pool enabled. Hiding a pool only affects UI display and does not stop active watches.",
+        "settings.pools.save": "💾 Save Display",
+        "settings.pools.min_one": "Select at least 1 quota pool",
+        "settings.pools.saved": "Display settings saved (menu bar & tray sync automatically)",
+        "settings.pools.save_fail": "Failed to save display settings",
+        "settings.billing.title": "💰 Subscription Cycle & Payback (optional; defaults to last 30 days if billing day is blank)",
+        "settings.billing.agy_title": "Antigravity (Google · combined across both pools)",
+        "settings.billing.fee": "Monthly Fee (USD)",
+        "settings.billing.bday": "Billing Day (1–31)",
+        "settings.billing.codex_fee_ph": "e.g. 20 or 200",
+        "settings.billing.agy_fee_ph": "e.g. 19.99",
+        "settings.billing.bday_ph": "Blank = last 30 days",
+        "settings.billing.desc": "Equivalent API value uses LiteLLM open pricing (falls back to built-in rates offline), including cache discounts & >200K tiers. Leave fee blank to show tokens & value only.",
+        "settings.billing.save": "💾 Save Billing",
+        "settings.billing.saved": "Billing cycle & fee saved",
+        "settings.billing.save_fail": "Failed to save billing settings",
+        "settings.judge.title": "⚙️ Autonomous Supervision · L2 Judge Model (strict single-pool isolation)",
+        "settings.judge.agy": "Antigravity Judge Model",
+        "settings.judge.codex": "Codex Judge Model",
+        "settings.judge.none": "Not configured (requires manual confirmation)",
+        "settings.judge.custom": "Custom model ID...",
+        "settings.judge.custom_ph": "Enter custom Codex model ID (e.g. gpt-5.1-codex-mini)",
+        "settings.judge.conf": "Auto-Advance Confidence",
+        "settings.judge.desc": "A lightweight model (e.g. gemini-4-hydrogen-low) is recommended for Antigravity. When unset, fail-closed requires manual confirmation.",
+        "settings.judge.save": "💾 Save Judge",
+        "settings.judge.saved": "Judge settings saved",
+        "settings.judge.save_fail": "Failed to save judge settings",
+        "settings.bin.title": "🔗 Client CLI Path Overrides (leave blank for auto-detection)",
+        "settings.bin.codex": "Codex CLI Path",
+        "settings.bin.agy": "Antigravity (agy) CLI Path",
+        "settings.bin.codex_ph": "Leave blank to auto-detect, e.g. /custom/bin/codex or D:\\Tools\\codex.exe",
+        "settings.bin.agy_ph": "Leave blank to auto-detect, e.g. /custom/bin/agy or D:\\Tools\\agy.exe",
+        "settings.bin.detecting": "Detecting...",
+        "settings.bin.detected": "Active: {path}",
+        "settings.bin.not_detected_codex": "Not detected (paste full path to codex binary)",
+        "settings.bin.not_detected_agy": "Not detected (paste full path to agy binary)",
+        "settings.bin.desc": "Saved to ~/.token_juicer/config.toml and shared with macOS Menu Bar & Windows Tray.",
+        "settings.bin.save": "💾 Save Paths & Re-Probe",
+        "settings.bin.saving": "Saving & probing...",
+        "settings.bin.saved": "CLI paths saved and quotas synced",
+        "settings.bin.save_fail": "Failed to save paths — check that the file exists",
+        "sys.human_active": "Active at keyboard (background yielding)",
+        "sys.idle": "Idle (ready for background auto-resume)",
+        "sys.updated_at": "Updated {time}",
+        "ver.new_btn": "⬆️ Update v{ver} Available · Install",
+        "ver.release_page": "Releases ↗",
+        "ver.release_tip": "Open GitHub Releases",
+        "ver.up_to_date": "Up to date",
+        "ver.confirm": "New version v{latest} available (current v{current}).\n\nDownload, verify SHA256, and update automatically? TokenJuicer will restart when done.",
+        "ver.downloading": "Downloading & verifying...",
+        "ver.update_fail": "Auto-update failed: {err}",
+        "ver.update_fail_default": "Please download manually from Releases",
+        "ver.updating": "Verified! Installing update and restarting TokenJuicer...",
+        "onboard.codex_missing": "Codex not detected",
+        "onboard.codex_hint": "Make sure ChatGPT / Codex Desktop is installed and signed in",
+        "onboard.set_path": "Set Path",
+        "onboard.agy_missing": "Antigravity not detected",
+        "onboard.agy_hint": "Open Antigravity Desktop, or",
+        "onboard.set_agy_path": "Set agy Path",
+        "onboard.sidecar_missing": "Antigravity Resume Bridge not installed",
+        "onboard.sidecar_install_btn": "Install Bridge",
+        "onboard.sidecar_disabled": "Antigravity Resume Bridge not enabled",
+        "onboard.sidecar_enable_hint": "Enable <b>TokenJuicer 续跑桥</b> in Antigravity's left <b>Automations</b> panel",
+        "sidecar.installing": "Installing...",
+        "sidecar.install_fail": "Installation failed — check permissions",
+        "sidecar.ready": "Resume Bridge is ready",
+        "sidecar.installed_hint": "Installed! Enable the bridge in Antigravity Automations",
+        "sidecar.deploying": "Deploying...",
+        "sidecar.remote_fail": "Remote deploy failed ({host})",
+        "sidecar.remote_ok": "Deployed to {host} — enable the bridge in remote Antigravity Automations",
+        "pool.probe_tip": "Probe: {src} · {drv}",
+        "pool.driver_ready": "Channel Ready",
+        "pool.driver_disconnected": "Client Offline",
+        "pool.driver_not_ready": "Channel Not Ready",
+        "pool.local_est": "⚠️ Local Estimate",
+        "pool.local_est_tip": "Native quota probe unavailable; showing local SQLite estimate",
+        "pool.live": "Live Quota",
+        "pool.live_tip": "Live reading from native client probe",
+        "pool.weekly_clamped": "🔒 7d Depleted",
+        "pool.win_5h_countdown": "5h Reset Countdown",
+        "pool.win_7d_quota": "7d Weekly Quota ({pace})",
+        "pool.weekly_limit": "Weekly Limit",
+        "pool.daily_reset": "None (daily reset)",
+        "usage.title": "🔥 Window Usage",
+        "usage.tab_cycle": "Cycle",
+        "usage.tip": "Fresh {fresh} · Cached {cached} · Output {output}",
+        "usage.cache_pct": "(cache {pct}%)",
+        "usage.approx_usd": "~{usd}",
+        "usage.empty": "No local token records in this window",
+        "payback.title": "💰 {name} · Billing Cycle Value",
+        "payback.cycle_rem": "{label} · {days}d left",
+        "payback.cycle_no_bday": "{label} (no billing day)",
+        "payback.paid": "🎉 Paid off {ratio}× · Net +{net}",
+        "payback.progress": "Payback {pct}% · {rem} to go",
+        "payback.set_fee": "Set fee / billing day →",
+        "payback.sub_fee": " / Sub {fee}",
+        "payback.total_tok": "Total <b>{tok}</b> tok",
+        "payback.cache_hit": " · Cache {pct}%",
+        "payback.equiv_usd": "API equiv. ",
+        "payback.pricing_live": "Rates: LiteLLM catalog ({n} models · cache & >200K tiers)",
+        "payback.pricing_builtin": "Rates: Built-in offline table (cache & >200K tiers)",
+        "sessions.heading": "🎯 Select Product & Session · Auto-Resume",
+        "sessions.search_ph": "Search session title or directory...",
+        "sessions.scope.all": "All",
+        "sessions.scope.local": "Local",
+        "sessions.loading": "Loading local sessions...",
+        "sessions.fetching": "Loading recent {prod} sessions...",
+        "sessions.load_fail": "Failed to load sessions (HTTP {status})",
+        "sessions.no_match": "No matching sessions. Try clearing the search or switching All / Local / SSH.",
+        "sessions.empty": "No sessions found for this product. Expand Advanced Options below to enter a Session ID manually.",
+        "sessions.mode.agy_cli": "CLI Resume",
+        "sessions.mode.codex": "Direct Thread",
+        "sessions.mode.agy_online": "Direct Thread · Bridge Online",
+        "sessions.mode.agy_offline": "Bridge Disabled",
+        "sessions.local_tag": "Local",
+        "sessions.load_more": "+ Load More (10 more)",
+        "sessions.total": "Showing {n} sessions",
+        "sessions.today": "Today {hm}",
+        "sessions.yesterday": "Yesterday {hm}",
+        "form.select_hint": "Click a session above to configure auto-resume",
+        "form.selected": "Selected: ",
+        "form.deploy_remote": "Deploy Remote Bridge",
+        "form.title": "Session Title",
+        "form.title_ph": "Auto-filled after selecting a session",
+        "form.pool": "Target Quota Pool",
+        "form.mode": "Supervision Mode",
+        "form.mode.single": "One-Shot Resume (send once and finish)",
+        "form.mode.auto": "Autonomous Supervision (evaluate & continue until done)",
+        "form.goals": "Goal Checklist (one per line, auto-extracted)",
+        "form.reextract": "🔄 Re-extract",
+        "form.goals_ph": "Goals auto-extract when a session is selected; edit freely...",
+        "form.goals_extracting": "Analyzing recent conversation and extracting goals...",
+        "form.verify_cmd": "Verification Command (optional, e.g. uv run pytest -q)",
+        "form.verify_cmd_ph": "Leave blank to skip command gate and rely on judge only",
+        "form.prompt": "Continuation Prompt (sent when quota recovers)",
+        "form.default_prompt": "Quota has reset. Please continue and finish the remaining task from where we left off.",
+        "form.min_5h": "5h Left ≥ (%)",
+        "form.min_5h_tip": "Minimum 5-hour remaining percentage required to trigger resume",
+        "form.min_7d": "7d Left ≥ (%)",
+        "form.min_7d_tip": "Minimum 7-day weekly remaining percentage required to trigger resume",
+        "form.max_resumes": "Max Resumes",
+        "form.advanced": "Advanced Options (Session ID / Channel / Working Dir)",
+        "form.session_id": "Session ID",
+        "form.provider": "Channel",
+        "provider.codex": "Codex Desktop",
+        "provider.agy_desktop": "Antigravity Desktop",
+        "form.cwd": "Working Directory (optional)",
+        "form.ssh_host": "SSH Host (auto-filled; blank for local)",
+        "form.ssh_host_ph": "e.g. user@203.0.113.10 or my-dev-box",
+        "form.submit": "⏳ Add to Auto-Resume",
+        "watches.heading": "⏳ Auto-Resume Queue",
+        "watches.empty": "No active watches yet. Select a session on the left to add one.",
+        "watches.mode_auto": "🤖 Autonomous",
+        "watches.mode_single": "🔁 One-Shot",
+        "watches.eta": " · ETA {time}",
+        "watches.goal_progress": "🎯 Goals {done}/{total}: ",
+        "watches.goal_text": "🎯 Goal: {text}",
+        "watches.judge": "🧠 Judge ({dec} · {conf}%): {reason}",
+        "watches.user_activity": "💬 New messages detected since watch started — goals may have changed",
+        "watches.reextract_goals": "🔄 Re-extract Goals",
+        "watches.keep_old_goals": "Keep Existing Goals",
+        "watches.ignore": "Ignore",
+        "watches.suggested_goals": "🆕 Detected {n} new goal(s) in conversation: ",
+        "watches.adopt_goals": "✅ Adopt & Continue",
+        "watches.dismiss_and_done": "Ignore & Mark Done",
+        "watches.meta_session": "Session",
+        "watches.meta_trigger": "Trigger",
+        "watches.meta_resumed": "Resumed {count}/{max}",
+        "watches.meta_gate": "Gate:",
+        "watches.edit.goals": "Goal Checklist (one per line)",
+        "watches.edit.sync_btn": "🔄 Re-extract from Latest Chat",
+        "watches.edit.goals_ph": "One goal per line, or click top-right to re-extract from latest chat...",
+        "watches.edit.prompt": "Continuation Prompt",
+        "watches.edit.max": "Max Resumes",
+        "watches.edit.verify": "Verification Command (optional)",
+        "watches.edit.verify_ph": "e.g. uv run pytest -q",
+        "watches.edit.save_restart": "🚀 Save & Start New Round",
+        "watches.edit.save": "💾 Save Changes",
+        "watches.act.sync_restart": "🔄 Sync Goals & Restart",
+        "watches.act.run_now": "⚡ Resume Now",
+        "watches.act.sync_goals": "🔄 Sync Goals",
+        "watches.act.edit": "✏️ Edit",
+        "watches.act.complete": "✅ Mark Done",
+        "watches.act.resume": "▶ Resume",
+        "watches.act.pause": "⏸ Pause",
+        "watches.act.delete": "🗑 Delete",
+        "busy.saving": "Saving...",
+        "busy.starting": "Starting...",
+        "busy.extracting": "Extracting...",
+        "busy.processing": "Working...",
+        "busy.submitting": "Submitting...",
+        "busy.checking": "Checking...",
+        "busy.resuming": "Resuming...",
+        "busy.syncing": "Syncing...",
+        "toast.select_session_first": "Please select a session first",
+        "toast.click_session_first": "Click a session in the list above first",
+        "toast.extract_fail": "Goal extraction failed — enter goals manually",
+        "toast.sync_goals_fail": "Re-extraction failed — edit manually",
+        "toast.sync_goals_ok": "Goals extracted from latest chat — review and save",
+        "toast.op_fail": "Operation failed",
+        "toast.ack_resumed": "Kept existing goals and resumed watch",
+        "toast.ack_ignored": "Dismissed new-message notice",
+        "toast.suggested_fail": "Failed to process suggested goals",
+        "toast.suggested_adopted": "Adopted new goals and resumed supervision",
+        "toast.suggested_dismissed": "Dismissed suggested goals",
+        "toast.save_fail": "Failed to save",
+        "toast.watch_restarted": "Updated goals and started a new round...",
+        "toast.watch_updated": "Watch updated",
+        "toast.watch_dedup": "Watch already exists — updated and checking in background",
+        "toast.watch_created_auto": "Autonomous supervision started — checking initial state...",
+        "toast.watch_created_single": "Added to auto-resume queue — checking quota...",
+        "toast.watch_completed": "Marked as completed",
+        "toast.tick_done": "Check complete ({n} actions)",
+        "toast.run_now_ok": "Resume triggered",
+        "toast.paused": "Watch paused",
+        "toast.resumed": "Watch resumed — re-checking in background...",
+        "toast.deleted": "Watch deleted",
+        "toast.probe_triggered": "Quotas synced and triggered {n} auto-resume(s)",
+        "toast.probe_done": "Quotas synced ({n} readings)",
+      },
+    };
+
     const DECISION_LABEL = {
-      SPRINT: "可自动续跑",
-      NIGHT_RUN: "夜间运行中",
-      IDLE_FILL: "空闲可用",
-      PRIMER: "开窗点火",
-      RESERVED_FOR_HUMAN: "保留给真人使用",
-      HUMAN_ACTIVE_YIELD: "真人使用中·避让",
-      WEEKLY_THROTTLED: "周消耗偏快·已降档",
-      WEEKLY_HARD_STOP: "周额度偏紧·暂停后台",
-      WAIT_RESET: "等待额度重置",
-      ERROR: "连接异常",
+      zh: {
+        SPRINT: "可自动续跑",
+        NIGHT_RUN: "夜间运行中",
+        IDLE_FILL: "空闲可用",
+        PRIMER: "开窗点火",
+        RESERVED_FOR_HUMAN: "保留给真人使用",
+        HUMAN_ACTIVE_YIELD: "真人使用中·避让",
+        WEEKLY_THROTTLED: "周消耗偏快·已降档",
+        WEEKLY_HARD_STOP: "周额度偏紧·暂停后台",
+        WAIT_RESET: "等待额度重置",
+        ERROR: "连接异常",
+      },
+      en: {
+        SPRINT: "Ready to Resume",
+        NIGHT_RUN: "Overnight Run",
+        IDLE_FILL: "Idle Available",
+        PRIMER: "Window Open",
+        RESERVED_FOR_HUMAN: "Reserved for Human",
+        HUMAN_ACTIVE_YIELD: "Human Active · Yield",
+        WEEKLY_THROTTLED: "7d Pace Fast · Throttled",
+        WEEKLY_HARD_STOP: "7d Tight · Paused",
+        WAIT_RESET: "Waiting for Reset",
+        ERROR: "Connection Error",
+      },
     };
+
     const PACE_LABEL = {
-      NORMAL: "正常",
-      ON_TRACK: "正常",
-      AHEAD: "偏快",
-      BEHIND: "充裕",
-      HARD_STOP: "偏紧",
-      EXHAUSTED: "已用尽",
+      zh: {
+        NORMAL: "正常",
+        ON_TRACK: "正常",
+        AHEAD: "偏快",
+        BEHIND: "充裕",
+        HARD_STOP: "偏紧",
+        EXHAUSTED: "已用尽",
+      },
+      en: {
+        NORMAL: "Normal",
+        ON_TRACK: "On Track",
+        AHEAD: "Fast",
+        BEHIND: "Healthy",
+        HARD_STOP: "Tight",
+        EXHAUSTED: "Depleted",
+      },
     };
+
     const WATCH_STATUS_LABEL = {
-      waiting_reset: "等待触发",
-      observing: "托管观察中",
-      needs_attention: "需人工确认",
-      paused: "已暂停",
-      completed: "已完成",
-      failed: "续跑失败",
-      running: "执行中",
+      zh: {
+        waiting_reset: "等待触发",
+        observing: "托管观察中",
+        needs_attention: "需人工确认",
+        paused: "已暂停",
+        completed: "已完成",
+        failed: "续跑失败",
+        running: "执行中",
+      },
+      en: {
+        waiting_reset: "Waiting",
+        observing: "Observing",
+        needs_attention: "Needs Attention",
+        paused: "Paused",
+        completed: "Completed",
+        failed: "Failed",
+        running: "Running",
+      },
     };
+
     const POOL_LABEL = {
       codex_5h: "Codex",
       antigravity_gemini: "Antigravity Gemini",
       antigravity_3p: "Antigravity Claude/GPT",
     };
 
+    let currentLang = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+    let langSetting = "auto";
+    let promptTouched = false;
     let onboardingDismissed = false;
     let sidecarInfo = { alive: false, installed: false };
     let visiblePools = ["codex_5h", "antigravity_gemini", "antigravity_3p"];
     let cachedStatusPools = [];
+    let cachedStatusMeta = null;
     let cachedUsage = null;
+    let cachedBinaries = null;
     const poolUsageTab = {};
     let currentProduct = "codex";
     let scopeFilter = "all";
@@ -498,6 +1035,73 @@
     let selectedSessionId = null;
     let selectedSessionSsh = "";
     let sessionsReqSeq = 0;
+
+    function t(key, vars) {
+      const table = I18N[currentLang] || I18N.zh;
+      let str = table[key] ?? I18N.zh[key] ?? key;
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) {
+          str = str.replaceAll(`{${k}}`, String(v));
+        }
+      }
+      return str;
+    }
+
+    function applyStaticI18n() {
+      document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN";
+      document.title = t("page.title");
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        el.textContent = t(el.getAttribute("data-i18n"));
+      });
+      document.querySelectorAll("[data-i18n-placeholder]").forEach(el => {
+        el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
+      });
+      document.querySelectorAll("[data-i18n-title]").forEach(el => {
+        el.setAttribute("title", t(el.getAttribute("data-i18n-title")));
+      });
+      const toggleBtn = document.getElementById("btn-lang-toggle");
+      if (toggleBtn) {
+        toggleBtn.textContent = t("btn.lang_toggle");
+        toggleBtn.title = t("btn.lang_toggle_tip");
+      }
+      const langSel = document.getElementById("cfg_language");
+      if (langSel) langSel.value = langSetting;
+      const promptEl = document.getElementById("w_prompt");
+      if (promptEl && !promptTouched) {
+        promptEl.value = t("form.default_prompt");
+      }
+      if (cachedStatusMeta) renderSysMeta();
+      renderVersionBadge();
+      if (cachedBinaries) renderBinaryDetected(cachedBinaries);
+    }
+
+    async function saveLanguageSetting(val) {
+      try {
+        const resp = await fetch("/api/settings/language", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ language: val }),
+        });
+        if (!resp.ok) { toast(t("settings.lang.save_fail")); return; }
+        const data = await resp.json();
+        langSetting = data.language || "auto";
+        currentLang = data.effective_language || currentLang;
+        applyStaticI18n();
+        toast(t("settings.lang.saved"));
+        refresh();
+        renderSessionsList();
+        if (document.getElementById("judge-settings-panel").style.display !== "none") {
+          loadJudgeSettings();
+        }
+      } catch (_) {
+        toast(t("settings.lang.save_fail"));
+      }
+    }
+
+    function toggleQuickLanguage() {
+      const next = currentLang === "zh" ? "en" : "zh";
+      saveLanguageSetting(next);
+    }
 
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, c => ({
@@ -527,7 +1131,7 @@
     }
 
     function fmtSec(s) {
-      if (s == null) return "未开窗";
+      if (s == null) return t("common.not_started");
       const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
       return `${h}h ${m}m`;
     }
@@ -554,20 +1158,20 @@
       const codexProbed = codexPool && codexPool.probe_source !== "local";
       const agyProbed = agyPool && agyPool.probe_source !== "local";
       if (codexPool && !codexPool.driver_available && !codexProbed) {
-        issues.push(`<span class="badge warn">Codex 未检测到</span> 请确认已安装并登录 ChatGPT / Codex 桌面端 <button type="button" class="btn-sm" onclick="openBinarySettings('codex')">手动指定路径</button>`);
+        issues.push(`<span class="badge warn">${esc(t("onboard.codex_missing"))}</span> ${esc(t("onboard.codex_hint"))} <button type="button" class="btn-sm" onclick="openBinarySettings('codex')">${esc(t("onboard.set_path"))}</button>`);
       }
       if (agyPool && !agyPool.driver_available && !agyProbed) {
-        issues.push(`<span class="badge warn">Antigravity 未检测到</span> 请打开 Antigravity 桌面端，或 <button type="button" class="btn-sm" onclick="openBinarySettings('agy')">手动指定 agy 路径</button>`);
+        issues.push(`<span class="badge warn">${esc(t("onboard.agy_missing"))}</span> ${esc(t("onboard.agy_hint"))} <button type="button" class="btn-sm" onclick="openBinarySettings('agy')">${esc(t("onboard.set_agy_path"))}</button>`);
       }
       if (agyPool && (agyPool.driver_available || agyProbed) && !sidecarInfo.alive) {
         if (!sidecarInfo.installed) {
           issues.push(
-            `<span class="badge warn">Antigravity 续跑桥未安装</span>` +
-            `<button type="button" class="btn-sm btn-amber" onclick="installLocalSidecar(this)">一键安装续跑桥</button>`
+            `<span class="badge warn">${esc(t("onboard.sidecar_missing"))}</span>` +
+            `<button type="button" class="btn-sm btn-amber" onclick="installLocalSidecar(this)">${esc(t("onboard.sidecar_install_btn"))}</button>`
           );
         } else {
           issues.push(
-            `<span class="badge warn">Antigravity 续跑桥未启用</span> 请在 Antigravity 左侧 <b>Automations</b> 面板启用「TokenJuicer 续跑桥」`
+            `<span class="badge warn">${esc(t("onboard.sidecar_disabled"))}</span> ${t("onboard.sidecar_enable_hint")}`
           );
         }
       }
@@ -581,33 +1185,51 @@
     }
 
     async function installLocalSidecar(btn) {
-      await withBusy(btn, "安装中...", async () => {
+      await withBusy(btn, t("sidecar.installing"), async () => {
         const resp = await fetch("/api/sidecar/install", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
         });
-        if (!resp.ok) { toast("安装失败，请检查权限"); return; }
+        if (!resp.ok) { toast(t("sidecar.install_fail")); return; }
         const data = await resp.json();
         sidecarInfo = { installed: true, alive: !!data.alive };
-        toast(data.alive ? "续跑桥已就绪" : "已安装！请在 Antigravity 的 Automations 中启用「TokenJuicer 续跑桥」");
+        toast(data.alive ? t("sidecar.ready") : t("sidecar.installed_hint"));
         refresh();
       });
     }
 
     async function installRemoteSidecar(sshHost, btn) {
-      await withBusy(btn, "部署中...", async () => {
+      await withBusy(btn, t("sidecar.deploying"), async () => {
         const resp = await fetch("/api/sidecar/install", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ssh_host: sshHost }),
         });
-        if (!resp.ok) { toast(`远程部署失败 (${sshHost})`); return; }
-        toast(`已部署到 ${sshHost}，请在远端 Antigravity 的 Automations 中启用「TokenJuicer 续跑桥」`);
+        if (!resp.ok) { toast(t("sidecar.remote_fail", { host: sshHost })); return; }
+        toast(t("sidecar.remote_ok", { host: sshHost }));
       });
     }
 
     let latestVersionInfo = null;
+
+    function renderVersionBadge() {
+      const v = latestVersionInfo;
+      const el = document.getElementById("version-badge");
+      if (!v || !v.current_version || !el) return;
+      if (v.has_update) {
+        el.className = "";
+        el.style.cssText = "display:inline-flex;align-items:center;gap:6px";
+        el.innerHTML =
+          `<button type="button" class="btn-sm btn-green" onclick="triggerSelfUpdate(this)">${esc(t("ver.new_btn", { ver: v.latest_version }))}</button>` +
+          `<a class="badge" href="${esc(v.release_url)}" target="_blank" rel="noopener" title="${esc(t("ver.release_tip"))}">${esc(t("ver.release_page"))}</a>`;
+      } else {
+        el.className = "badge";
+        el.style.cssText = "font-weight:500";
+        el.textContent = `v${v.current_version}`;
+        el.title = t("ver.up_to_date");
+      }
+    }
 
     async function loadVersion() {
       try {
@@ -616,29 +1238,16 @@
         const v = await resp.json();
         if (!v || !v.current_version) return;
         latestVersionInfo = v;
-        const el = document.getElementById("version-badge");
-        if (v.has_update) {
-          el.outerHTML =
-            `<span id="version-badge" style="display:inline-flex;align-items:center;gap:6px">` +
-            `<button type="button" class="btn-sm btn-green" onclick="triggerSelfUpdate(this)">⬆️ 发现新版本 v${esc(v.latest_version)} · 一键更新</button>` +
-            `<a class="badge" href="${esc(v.release_url)}" target="_blank" rel="noopener" title="打开发布页">发布页 ↗</a>` +
-            `</span>`;
-        } else {
-          el.textContent = `v${v.current_version}`;
-          el.title = "当前已是最新版本";
-        }
+        renderVersionBadge();
       } catch (_) {}
     }
 
     async function triggerSelfUpdate(btn) {
       const v = latestVersionInfo;
       if (!v || !v.has_update) return;
-      const ok = window.confirm(
-        `发现新版本 v${v.latest_version}（当前 v${v.current_version}）。\n\n` +
-        `是否立即下载、校验并自动替换更新？更新完成后 TokenJuicer 将自动重启。`
-      );
+      const ok = window.confirm(t("ver.confirm", { latest: v.latest_version, current: v.current_version }));
       if (!ok) return;
-      await withBusy(btn, "下载校验中...", async () => {
+      await withBusy(btn, t("ver.downloading"), async () => {
         const resp = await fetch("/api/update/apply", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -646,10 +1255,10 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          toast(`自动更新失败：${data.detail || "请前往发布页手动下载"}`);
+          toast(t("ver.update_fail", { err: data.detail || t("ver.update_fail_default") }));
           return;
         }
-        toast(data.message || "下载校验完成，正在替换并重启 TokenJuicer...");
+        toast(data.message || t("ver.updating"));
       });
     }
 
@@ -679,7 +1288,11 @@
       const bucket = pUsage[activeKey] || pUsage.window_5h;
       if (!bucket) return "";
       const models = bucket.models || [];
-      const tip = `新输入 ${fmtTok(bucket.fresh_input_tokens)} · 缓存命中 ${fmtTok(bucket.cached_input_tokens)} · 输出 ${fmtTok(bucket.output_tokens)}`;
+      const tip = t("usage.tip", {
+        fresh: fmtTok(bucket.fresh_input_tokens),
+        cached: fmtTok(bucket.cached_input_tokens),
+        output: fmtTok(bucket.output_tokens),
+      });
       const modelsHtml = models.length
         ? models.slice(0, 4).map(m => `
             <div class="model-row">
@@ -689,21 +1302,21 @@
               </div>
               <div class="model-bar"><div class="model-bar-fill" style="width:${Math.max(4, Math.min(100, m.share_pct || 0))}%"></div></div>
             </div>`).join("")
-        : `<div class="sub" style="font-size:0.74rem;margin-top:4px">该窗口内暂无本地 Token 记录</div>`;
+        : `<div class="sub" style="font-size:0.74rem;margin-top:4px">${esc(t("usage.empty"))}</div>`;
 
       return `
         <div class="usage-box" title="${esc(tip)}">
           <div class="usage-head">
-            <span style="font-size:0.76rem;color:var(--muted)">🔥 窗口消耗</span>
+            <span style="font-size:0.76rem;color:var(--muted)">${esc(t("usage.title"))}</span>
             <div class="usage-tabs">
               <button type="button" class="usage-tab ${activeKey === 'window_5h' ? 'active' : ''}" onclick="setPoolUsageTab('${esc(poolId)}','window_5h')">5h</button>
               <button type="button" class="usage-tab ${activeKey === 'window_7d' ? 'active' : ''}" onclick="setPoolUsageTab('${esc(poolId)}','window_7d')">7d</button>
-              <button type="button" class="usage-tab ${activeKey === 'cycle' ? 'active' : ''}" onclick="setPoolUsageTab('${esc(poolId)}','cycle')">周期</button>
+              <button type="button" class="usage-tab ${activeKey === 'cycle' ? 'active' : ''}" onclick="setPoolUsageTab('${esc(poolId)}','cycle')">${esc(t("usage.tab_cycle"))}</button>
             </div>
           </div>
           <div class="usage-kpi">
-            <span><strong>${fmtTok(bucket.total_tokens)}</strong> tok${bucket.total_tokens > 0 ? ` <span style="color:var(--muted);font-size:0.74rem">(缓存 ${bucket.cache_hit_rate}%)</span>` : ""}</span>
-            <span class="usage-usd">约 ${fmtUsd(bucket.estimated_usd)}</span>
+            <span><strong>${fmtTok(bucket.total_tokens)}</strong> tok${bucket.total_tokens > 0 ? ` <span style="color:var(--muted);font-size:0.74rem">${esc(t("usage.cache_pct", { pct: bucket.cache_hit_rate }))}</span>` : ""}</span>
+            <span class="usage-usd">${esc(t("usage.approx_usd", { usd: fmtUsd(bucket.estimated_usd) }))}</span>
           </div>
           ${modelsHtml}
         </div>`;
@@ -712,16 +1325,18 @@
     function renderPoolCards() {
       const visibleSet = new Set(visiblePools);
       const shownPools = cachedStatusPools.filter(p => visibleSet.has(p.pool_id));
+      const decMap = DECISION_LABEL[currentLang] || DECISION_LABEL.zh;
+      const paceMap = PACE_LABEL[currentLang] || PACE_LABEL.zh;
       document.getElementById("pools-grid").innerHTML = shownPools.map(p => {
         const fillCls = p.clamped_by_weekly ? "clamped" : (p.window_type === "daily" ? "daily" : "");
-        const paceCn = PACE_LABEL[p.weekly_pace] || p.weekly_pace;
-        const decCn = DECISION_LABEL[p.decision] || p.decision;
-        const techTip = `探针: ${p.probe_source} · ${p.driver_status}`;
+        const paceLbl = paceMap[p.weekly_pace] || p.weekly_pace;
+        const decLbl = decMap[p.decision] || p.decision;
+        const techTip = t("pool.probe_tip", { src: p.probe_source, drv: p.driver_status });
         const isLocalEst = p.probe_source === "local";
         const wkHtml = p.weekly_remaining_pct != null ? `
-          <div class="meta-row"><span>7 天周额度（${paceCn}）</span><span>${p.weekly_remaining_pct.toFixed(0)}% · ${fmtSec(p.seconds_to_weekly_reset)}</span></div>
+          <div class="meta-row"><span>${esc(t("pool.win_7d_quota", { pace: paceLbl }))}</span><span>${p.weekly_remaining_pct.toFixed(0)}% · ${fmtSec(p.seconds_to_weekly_reset)}</span></div>
           <div class="weekly-bar"><div class="weekly-fill" style="width:${p.weekly_remaining_pct}%"></div></div>
-        ` : `<div class="meta-row"><span>周上限</span><span>无（按日清零）</span></div>`;
+        ` : `<div class="meta-row"><span>${esc(t("pool.weekly_limit"))}</span><span>${esc(t("pool.daily_reset"))}</span></div>`;
         const groups = Object.entries(p.model_groups || {}).map(([k, v]) => `<span class="badge">${esc(k)}: ${v}%</span>`).join(" ");
         return `
           <div class="card" title="${esc(techTip)}">
@@ -729,10 +1344,10 @@
               <div>
                 <div class="tank-title">${esc(p.display_name)}</div>
                 <div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap">
-                  <span class="badge ${badgeClass(p.decision)}">${esc(decCn)}</span>
-                  <span class="badge ${p.driver_available ? 'ok' : 'warn'}" title="${esc(p.driver_status)}">${p.driver_available ? '执行通道已就绪' : (isLocalEst ? '未连接客户端' : '执行通道未就绪')}</span>
-                  ${isLocalEst ? '<span class="badge warn" title="未获取到原生额度探针读数，当前百分比为本地 SQLite 估算值">⚠️ 本地估算（非真实水位）</span>' : '<span class="badge probe" title="已通过原生探针获取真实水位">实时水位</span>'}
-                  ${p.clamped_by_weekly ? '<span class="badge stop">🔒 周额度耗尽</span>' : ''}
+                  <span class="badge ${badgeClass(p.decision)}">${esc(decLbl)}</span>
+                  <span class="badge ${p.driver_available ? 'ok' : 'warn'}" title="${esc(p.driver_status)}">${esc(p.driver_available ? t("pool.driver_ready") : (isLocalEst ? t("pool.driver_disconnected") : t("pool.driver_not_ready")))}</span>
+                  ${isLocalEst ? `<span class="badge warn" title="${esc(t("pool.local_est_tip"))}">${esc(t("pool.local_est"))}</span>` : `<span class="badge probe" title="${esc(t("pool.live_tip"))}">${esc(t("pool.live"))}</span>`}
+                  ${p.clamped_by_weekly ? `<span class="badge stop">${esc(t("pool.weekly_clamped"))}</span>` : ''}
                 </div>
               </div>
             </div>
@@ -740,7 +1355,7 @@
               <div class="tank-fill ${fillCls}" style="height:${p.window_remaining_pct}%"></div>
               <div class="tank-pct">${p.window_remaining_pct.toFixed(0)}%</div>
             </div>
-            <div class="meta-row"><span>5 小时重置倒计时</span><span>${fmtSec(p.seconds_to_window_reset)}</span></div>
+            <div class="meta-row"><span>${esc(t("pool.win_5h_countdown"))}</span><span>${fmtSec(p.seconds_to_window_reset)}</span></div>
             ${wkHtml}
             ${groups ? `<div style="margin-top:6px">${groups}</div>` : ""}
             <div class="reason">${esc(p.reason)}</div>
@@ -762,42 +1377,49 @@
       box.innerHTML = keys.map(k => {
         const pr = provs[k];
         const cycMeta = pr.is_custom_cycle && pr.days_remaining != null
-          ? `${esc(pr.cycle_label)} · 剩 ${pr.days_remaining} 天`
-          : `${esc(pr.cycle_label)}（未设续费日）`;
+          ? esc(t("payback.cycle_rem", { label: pr.cycle_label, days: pr.days_remaining }))
+          : esc(t("payback.cycle_no_bday", { label: pr.cycle_label }));
         let statusHtml = "";
         let barHtml = "";
         if (pr.monthly_fee_usd != null && pr.monthly_fee_usd > 0) {
           const pct = Math.min(100, Math.max(0, pr.payback_pct || 0));
           const paid = !!pr.is_paid_back;
           statusHtml = paid
-            ? `<span class="badge ok">🎉 已回本 ${pr.payback_ratio.toFixed(2)}× · 净赚 ${fmtUsd(pr.net_value_usd)}</span>`
-            : `<span class="badge warn">回本进度 ${(pr.payback_pct || 0).toFixed(0)}% · 还差 ${fmtUsd(Math.max(0, pr.monthly_fee_usd - pr.estimated_usd))}</span>`;
+            ? `<span class="badge ok">${esc(t("payback.paid", { ratio: pr.payback_ratio.toFixed(2), net: fmtUsd(pr.net_value_usd) }))}</span>`
+            : `<span class="badge warn">${esc(t("payback.progress", { pct: (pr.payback_pct || 0).toFixed(0), rem: fmtUsd(Math.max(0, pr.monthly_fee_usd - pr.estimated_usd)) }))}</span>`;
           barHtml = `<div class="payback-bar"><div class="payback-fill ${paid ? 'paid' : ''}" style="width:${pct}%"></div></div>`;
         } else {
-          statusHtml = `<button type="button" class="btn-sm btn-ghost" onclick="openBillingSettings()">填月费/续费日算回本 →</button>`;
+          statusHtml = `<button type="button" class="btn-sm btn-ghost" onclick="openBillingSettings()">${esc(t("payback.set_fee"))}</button>`;
         }
-        const feeText = pr.monthly_fee_usd != null ? ` / 订阅 ${fmtUsd(pr.monthly_fee_usd)}` : "";
+        const feeText = pr.monthly_fee_usd != null ? esc(t("payback.sub_fee", { fee: fmtUsd(pr.monthly_fee_usd) })) : "";
         const pricing = cachedUsage && cachedUsage.pricing ? cachedUsage.pricing : null;
         const pricingNote = pricing && (pricing.source === "litellm_live" || pricing.source === "litellm_cache")
-          ? `参考价：LiteLLM 价格库（${pricing.models_loaded || 0} 模型 · 含缓存与 >200K 阶梯价）`
-          : "参考价：离线内置价目表（含缓存与 >200K 阶梯价）";
+          ? t("payback.pricing_live", { n: pricing.models_loaded || 0 })
+          : t("payback.pricing_builtin");
         return `
           <div class="payback-card">
             <div class="payback-top">
               <div>
-                <strong style="font-size:0.92rem">💰 ${esc(pr.display_name)} · 订阅周期价值</strong>
+                <strong style="font-size:0.92rem">${esc(t("payback.title", { name: pr.display_name }))}</strong>
                 <span class="sub" style="margin-left:8px;font-size:0.78rem">${cycMeta}</span>
               </div>
               ${statusHtml}
             </div>
             ${barHtml}
             <div class="meta-row" style="margin-top:6px">
-              <span>累计 <b>${fmtTok(pr.total_tokens)}</b> tok${pr.total_tokens > 0 ? ` · 缓存命中 ${pr.cache_hit_rate}%` : ""}</span>
-              <span>等效 API 价值 <strong class="usage-usd">${fmtUsd(pr.estimated_usd)}</strong>${feeText}</span>
+              <span>${t("payback.total_tok", { tok: fmtTok(pr.total_tokens) })}${pr.total_tokens > 0 ? esc(t("payback.cache_hit", { pct: pr.cache_hit_rate })) : ""}</span>
+              <span>${esc(t("payback.equiv_usd"))}<strong class="usage-usd">${fmtUsd(pr.estimated_usd)}</strong>${feeText}</span>
             </div>
             <div class="sub" style="margin-top:4px;font-size:0.72rem">${esc(pricingNote)}</div>
           </div>`;
       }).join("");
+    }
+
+    function renderSysMeta() {
+      if (!cachedStatusMeta) return;
+      const st = cachedStatusMeta;
+      document.getElementById("sys-meta").textContent =
+        `${st.human_active ? t("sys.human_active") : t("sys.idle")} · ${t("sys.updated_at", { time: new Date(st.now).toLocaleTimeString() })}`;
     }
 
     async function refresh() {
@@ -809,18 +1431,24 @@
       ]);
       sidecarInfo = sc;
       if (ug) cachedUsage = ug;
+      if (st.language) langSetting = st.language;
+      if (st.effective_language && st.effective_language !== currentLang) {
+        currentLang = st.effective_language;
+        applyStaticI18n();
+      } else {
+        const langSel = document.getElementById("cfg_language");
+        if (langSel) langSel.value = langSetting;
+      }
       if (Array.isArray(st.visible_pools) && st.visible_pools.length) {
         visiblePools = st.visible_pools;
       }
       syncProductTabsVisibility();
       cachedStatusPools = st.pools || [];
+      cachedStatusMeta = st;
       const visibleSet = new Set(visiblePools);
       const shownPools = cachedStatusPools.filter(p => visibleSet.has(p.pool_id));
       renderOnboarding(shownPools);
-
-      document.getElementById("sys-meta").textContent =
-        `${st.human_active ? "当前正在使用电脑（后台自动避让）" : "当前空闲（可随时执行托管）"} · 更新于 ${new Date(st.now).toLocaleTimeString()}`;
-
+      renderSysMeta();
       renderPoolCards();
       renderPaybackCards();
 
@@ -834,39 +1462,42 @@
 
     function renderWatchesList() {
       const watches = cachedWatches;
+      const stMap = WATCH_STATUS_LABEL[currentLang] || WATCH_STATUS_LABEL.zh;
       document.getElementById("watches-list").innerHTML = watches.length ? watches.map(w => {
         const stCls = (w.status === "completed") ? "ok" : ((w.status === "failed" || w.status === "needs_attention") ? "stop" : (w.status === "observing" ? "probe" : "warn"));
-        const stCn = WATCH_STATUS_LABEL[w.status] || w.status;
+        const stLbl = stMap[w.status] || w.status;
         const isAuto = w.mode === "autonomous";
-        const modeBadge = isAuto ? '<span class="badge probe">🤖 自主托管</span>' : '<span class="badge">🔁 单次续跑</span>';
+        const modeBadge = isAuto
+          ? `<span class="badge probe">${esc(t("watches.mode_auto"))}</span>`
+          : `<span class="badge">${esc(t("watches.mode_single"))}</span>`;
         const wkMin = w.min_weekly_remaining_pct ?? 1;
         const condText = `5h≥${w.min_remaining_pct}% · 7d≥${wkMin}%`;
-        const until = w.wait_until ? ` · 预计 ${new Date(w.wait_until).toLocaleTimeString()}` : "";
+        const until = w.wait_until ? t("watches.eta", { time: new Date(w.wait_until).toLocaleTimeString() }) : "";
         const goals = w.goal_items || [];
         const doneCount = goals.filter(g => g.done).length;
         const goalHtml = isAuto && goals.length
-          ? `<div class="task-meta">🎯 目标进度 ${doneCount}/${goals.length} 项：${goals.map(g => `<span class="goal-item ${g.done ? 'done' : ''}"><span class="goal-check ${g.done ? 'done' : ''}">${g.done ? '✓' : ''}</span>${esc(g.text)}</span>`).join('')}</div>`
-          : (isAuto && w.goal_text ? `<div class="task-meta">🎯 托管目标：${esc(w.goal_text)}</div>` : '');
+          ? `<div class="task-meta">${esc(t("watches.goal_progress", { done: doneCount, total: goals.length }))}${goals.map(g => `<span class="goal-item ${g.done ? 'done' : ''}"><span class="goal-check ${g.done ? 'done' : ''}">${g.done ? '✓' : ''}</span>${esc(g.text)}</span>`).join('')}</div>`
+          : (isAuto && w.goal_text ? `<div class="task-meta">${esc(t("watches.goal_text", { text: w.goal_text }))}</div>` : '');
         const judgeHtml = w.last_judgement
-          ? `<div class="task-meta" style="color:var(--accent)">🧠 裁判 (${esc(w.last_judgement.decision)} · ${(Number(w.last_judgement.confidence || 0) * 100).toFixed(0)}%): ${esc(w.last_judgement.reason)}</div>`
+          ? `<div class="task-meta" style="color:var(--accent)">${esc(t("watches.judge", { dec: w.last_judgement.decision, conf: (Number(w.last_judgement.confidence || 0) * 100).toFixed(0), reason: w.last_judgement.reason }))}</div>`
           : '';
         const shouldResumeOnAck = (w.status === "paused" || w.status === "needs_attention");
         const activityBannerHtml = w.user_activity_detected_at ? `
           <div class="watch-notice">
-            <span>💬 检测到你在托管后有新对话，目标可能已变更</span>
+            <span>${esc(t("watches.user_activity"))}</span>
             <div class="watch-notice-actions">
-              <button class="btn-sm" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', false, this)">🔄 重新提炼目标</button>
-              <button class="btn-sm btn-ghost" onclick="ackWatchActivity('${esc(w.watch_id)}', ${shouldResumeOnAck}, this)">${shouldResumeOnAck ? '沿用旧目标继续' : '忽略'}</button>
+              <button class="btn-sm" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', false, this)">${esc(t("watches.reextract_goals"))}</button>
+              <button class="btn-sm btn-ghost" onclick="ackWatchActivity('${esc(w.watch_id)}', ${shouldResumeOnAck}, this)">${esc(shouldResumeOnAck ? t("watches.keep_old_goals") : t("watches.ignore"))}</button>
             </div>
           </div>` : '';
         const suggested = w.suggested_new_goals || [];
         const allOldDone = goals.length > 0 && doneCount === goals.length;
         const suggestedBannerHtml = suggested.length ? `
           <div class="watch-notice suggest">
-            <div>🆕 检测到对话中新增了 ${suggested.length} 项用户目标：${suggested.map(g => `<span class="badge probe" style="margin:2px 4px 2px 0">${esc(g)}</span>`).join('')}</div>
+            <div>${esc(t("watches.suggested_goals", { n: suggested.length }))}${suggested.map(g => `<span class="badge probe" style="margin:2px 4px 2px 0">${esc(g)}</span>`).join('')}</div>
             <div class="watch-notice-actions">
-              <button class="btn-sm btn-green" onclick="handleSuggestedGoals('${esc(w.watch_id)}', 'adopt', this)">✅ 采纳并继续托管</button>
-              <button class="btn-sm btn-ghost" onclick="handleSuggestedGoals('${esc(w.watch_id)}', 'dismiss', this)">${(allOldDone && w.status === 'needs_attention') ? '忽略并标为完成' : '忽略'}</button>
+              <button class="btn-sm btn-green" onclick="handleSuggestedGoals('${esc(w.watch_id)}', 'adopt', this)">${esc(t("watches.adopt_goals"))}</button>
+              <button class="btn-sm btn-ghost" onclick="handleSuggestedGoals('${esc(w.watch_id)}', 'dismiss', this)">${esc((allOldDone && w.status === 'needs_attention') ? t("watches.dismiss_and_done") : t("watches.ignore"))}</button>
             </div>
           </div>` : '';
         const isEditing = editingWatchId === w.watch_id;
@@ -876,10 +1507,10 @@
           <div class="task-item">
             <div class="task-top">
               <span class="task-title">${esc(w.session_title)}</span>
-              <span style="display:flex;gap:6px;align-items:center">${modeBadge}<span class="badge ${stCls}">${esc(stCn)}</span></span>
+              <span style="display:flex;gap:6px;align-items:center">${modeBadge}<span class="badge ${stCls}">${esc(stLbl)}</span></span>
             </div>
             <div class="task-meta">
-              ${esc(POOL_LABEL[w.pool_id] || w.pool_id)}${w.ssh_host ? ` · 🌐 ${esc(w.ssh_host)}` : ' · 本机'} · 会话 <code>#${esc((w.session_id || '').slice(0, 8))}</code> · 触发 ${esc(condText)} · 已续跑 ${w.resume_count}/${w.max_resumes} 次${esc(until)}${w.verify_cmd ? ` · 门禁: <code>${esc(w.verify_cmd)}</code>` : ''}
+              ${esc(POOL_LABEL[w.pool_id] || w.pool_id)}${w.ssh_host ? ` · 🌐 ${esc(w.ssh_host)}` : ` · ${esc(t("sessions.local_tag"))}`} · ${esc(t("watches.meta_session"))} <code>#${esc((w.session_id || '').slice(0, 8))}</code> · ${esc(t("watches.meta_trigger"))} ${esc(condText)} · ${esc(t("watches.meta_resumed", { count: w.resume_count, max: w.max_resumes }))}${esc(until)}${w.verify_cmd ? ` · ${esc(t("watches.meta_gate"))} <code>${esc(w.verify_cmd)}</code>` : ''}
             </div>
             ${goalHtml}
             ${judgeHtml}
@@ -891,16 +1522,16 @@
               <div class="edit-panel">
                 ${isAuto ? `
                   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-                    <label style="margin:0">托管目标清单（每行一项）</label>
-                    <button type="button" class="btn-sm" id="btn_sync_goals_${esc(w.watch_id)}" onclick="syncGoalsInEdit('${esc(w.watch_id)}', this)">🔄 从最新对话重新提炼</button>
+                    <label style="margin:0">${esc(t("watches.edit.goals"))}</label>
+                    <button type="button" class="btn-sm" id="btn_sync_goals_${esc(w.watch_id)}" onclick="syncGoalsInEdit('${esc(w.watch_id)}', this)">${esc(t("watches.edit.sync_btn"))}</button>
                   </div>
-                  <textarea id="edit_goals_${esc(w.watch_id)}" style="min-height:68px;margin-bottom:8px" placeholder="每行填写一条核心目标，或点击右上角从最新对话重新提炼...">${esc(editGoalsText)}</textarea>
+                  <textarea id="edit_goals_${esc(w.watch_id)}" style="min-height:68px;margin-bottom:8px" placeholder="${esc(t("watches.edit.goals_ph"))}">${esc(editGoalsText)}</textarea>
                 ` : ''}
-                <label style="margin-top:0">续跑指令</label>
+                <label style="margin-top:0">${esc(t("watches.edit.prompt"))}</label>
                 <textarea id="edit_prompt_${esc(w.watch_id)}" style="min-height:54px">${esc(w.resume_prompt || "")}</textarea>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">
                   <div>
-                    <label style="margin-top:0">目标额度池</label>
+                    <label style="margin-top:0">${esc(t("form.pool"))}</label>
                     <select id="edit_pool_${esc(w.watch_id)}">
                       <option value="codex_5h" ${w.pool_id === 'codex_5h' ? 'selected' : ''}>Codex</option>
                       <option value="antigravity_gemini" ${w.pool_id === 'antigravity_gemini' ? 'selected' : ''}>Antigravity Gemini</option>
@@ -908,42 +1539,42 @@
                     </select>
                   </div>
                   <div>
-                    <label style="margin-top:0">最大次数</label>
+                    <label style="margin-top:0">${esc(t("watches.edit.max"))}</label>
                     <input id="edit_max_${esc(w.watch_id)}" type="number" min="1" max="20" value="${w.max_resumes}" />
                   </div>
                   <div>
-                    <label style="margin-top:0" title="目标额度池 5 小时剩余额度至少达到该百分比时才触发续跑">5h 剩余 ≥ (%)</label>
+                    <label style="margin-top:0" title="${esc(t("form.min_5h_tip"))}">${esc(t("form.min_5h"))}</label>
                     <input id="edit_min_${esc(w.watch_id)}" type="number" min="0" max="100" value="${w.min_remaining_pct}" />
                   </div>
                   <div>
-                    <label style="margin-top:0" title="目标额度池 7 天周剩余额度至少达到该百分比时才触发续跑">7d 周剩余 ≥ (%)</label>
+                    <label style="margin-top:0" title="${esc(t("form.min_7d_tip"))}">${esc(t("form.min_7d"))}</label>
                     <input id="edit_min_weekly_${esc(w.watch_id)}" type="number" min="0" max="100" value="${wkMin}" />
                   </div>
                 </div>
-                <label style="margin-top:6px">客观验证命令（可选）</label>
-                <input id="edit_verify_${esc(w.watch_id)}" value="${esc(w.verify_cmd || '')}" placeholder="例如 uv run pytest -q" />
+                <label style="margin-top:6px">${esc(t("watches.edit.verify"))}</label>
+                <input id="edit_verify_${esc(w.watch_id)}" value="${esc(w.verify_cmd || '')}" placeholder="${esc(t("watches.edit.verify_ph"))}" />
                 <div class="task-actions">
-                  ${canRestart ? `<button class="btn-sm btn-green" onclick="saveEditWatch('${esc(w.watch_id)}', true, this)">🚀 保存并开启新一轮</button>` : ''}
-                  <button class="btn-sm ${canRestart ? '' : 'btn-green'}" onclick="saveEditWatch('${esc(w.watch_id)}', false, this)">💾 保存修改</button>
-                  <button class="btn-sm btn-ghost" onclick="cancelEditWatch()">取消</button>
+                  ${canRestart ? `<button class="btn-sm btn-green" onclick="saveEditWatch('${esc(w.watch_id)}', true, this)">${esc(t("watches.edit.save_restart"))}</button>` : ''}
+                  <button class="btn-sm ${canRestart ? '' : 'btn-green'}" onclick="saveEditWatch('${esc(w.watch_id)}', false, this)">${esc(t("watches.edit.save"))}</button>
+                  <button class="btn-sm btn-ghost" onclick="cancelEditWatch()">${esc(t("btn.cancel"))}</button>
                 </div>
               </div>
             ` : `
               <div class="task-actions">
                 ${w.status === 'completed'
-                  ? `<button class="btn-sm btn-green" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', true, this)">🔄 同步新目标并续托</button>`
-                  : `<button class="btn-sm btn-green" onclick="runWatchNow('${esc(w.watch_id)}', this)">⚡ 立即续跑</button>`}
-                ${(isAuto && w.status !== 'completed') ? `<button class="btn-sm" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', false, this)">🔄 同步目标</button>` : ''}
-                <button class="btn-sm" onclick="startEditWatch('${esc(w.watch_id)}')">✏️ 编辑</button>
-                ${w.status !== 'completed' ? `<button class="btn-sm btn-green" onclick="completeWatch('${esc(w.watch_id)}')">✅ 标记完成</button>` : ''}
+                  ? `<button class="btn-sm btn-green" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', true, this)">${esc(t("watches.act.sync_restart"))}</button>`
+                  : `<button class="btn-sm btn-green" onclick="runWatchNow('${esc(w.watch_id)}', this)">${esc(t("watches.act.run_now"))}</button>`}
+                ${(isAuto && w.status !== 'completed') ? `<button class="btn-sm" onclick="openAndSyncWatchGoals('${esc(w.watch_id)}', false, this)">${esc(t("watches.act.sync_goals"))}</button>` : ''}
+                <button class="btn-sm" onclick="startEditWatch('${esc(w.watch_id)}')">${esc(t("watches.act.edit"))}</button>
+                ${w.status !== 'completed' ? `<button class="btn-sm btn-green" onclick="completeWatch('${esc(w.watch_id)}')">${esc(t("watches.act.complete"))}</button>` : ''}
                 ${(w.status === 'paused' || w.status === 'needs_attention')
-                  ? `<button class="btn-sm" onclick="resumeWatch('${esc(w.watch_id)}')">▶ 恢复</button>`
-                  : ((w.status === 'waiting_reset' || w.status === 'observing') ? `<button class="btn-sm" onclick="pauseWatch('${esc(w.watch_id)}')">⏸ 暂停</button>` : '')}
-                <button class="btn-sm btn-red" onclick="deleteWatch('${esc(w.watch_id)}')">🗑 删除</button>
+                  ? `<button class="btn-sm" onclick="resumeWatch('${esc(w.watch_id)}')">${esc(t("watches.act.resume"))}</button>`
+                  : ((w.status === 'waiting_reset' || w.status === 'observing') ? `<button class="btn-sm" onclick="pauseWatch('${esc(w.watch_id)}')">${esc(t("watches.act.pause"))}</button>` : '')}
+                <button class="btn-sm btn-red" onclick="deleteWatch('${esc(w.watch_id)}')">${esc(t("watches.act.delete"))}</button>
               </div>
             `}
           </div>`;
-      }).join("") : '<div class="sub">暂无托管续跑会话，在左侧选中一条对话即可加入。</div>';
+      }).join("") : `<div class="sub">${esc(t("watches.empty"))}</div>`;
     }
 
     function startEditWatch(id) {
@@ -960,14 +1591,14 @@
 
     async function syncGoalsInEdit(id, btn) {
       const box = document.getElementById(`edit_goals_${id}`);
-      await withBusy(btn, "提炼中...", async () => {
-        if (box) box.placeholder = "正在分析最新对话并提炼目标清单...";
+      await withBusy(btn, t("busy.extracting"), async () => {
+        if (box) box.placeholder = t("form.goals_extracting");
         const resp = await fetch(`/api/watches/${id}/sync-goals`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ apply: false, restart: false }),
         });
-        if (!resp.ok) { toast("重新提炼目标失败，请手动修改"); return; }
+        if (!resp.ok) { toast(t("toast.sync_goals_fail")); return; }
         const data = await resp.json();
         const lines = (data.items || []).map(i => i.text).filter(Boolean);
         if (box) {
@@ -975,7 +1606,7 @@
           box.focus();
         }
         editingWatchFreshGoals = true;
-        toast("已从最新对话提炼目标，请确认后保存");
+        toast(t("toast.sync_goals_ok"));
       });
     }
 
@@ -990,14 +1621,14 @@
     }
 
     async function ackWatchActivity(id, shouldResume, btn) {
-      await withBusy(btn, "处理中...", async () => {
+      await withBusy(btn, t("busy.processing"), async () => {
         const resp = await fetch(`/api/watches/${id}/ack-activity`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ resume: !!shouldResume }),
         });
-        if (!resp.ok) { toast("操作失败"); return; }
-        toast(shouldResume ? "已沿用旧目标并恢复托管" : "已忽略新对话提示");
+        if (!resp.ok) { toast(t("toast.op_fail")); return; }
+        toast(shouldResume ? t("toast.ack_resumed") : t("toast.ack_ignored"));
         refresh();
         if (shouldResume) {
           setTimeout(refresh, 2500);
@@ -1007,14 +1638,14 @@
     }
 
     async function handleSuggestedGoals(id, action, btn) {
-      await withBusy(btn, "处理中...", async () => {
+      await withBusy(btn, t("busy.processing"), async () => {
         const resp = await fetch(`/api/watches/${id}/suggested-goals`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action }),
         });
-        if (!resp.ok) { toast("处理新目标失败"); return; }
-        toast(action === "adopt" ? "已采纳新目标并继续托管" : "已忽略新增目标建议");
+        if (!resp.ok) { toast(t("toast.suggested_fail")); return; }
+        toast(action === "adopt" ? t("toast.suggested_adopted") : t("toast.suggested_dismissed"));
         refresh();
         if (action === "adopt") {
           setTimeout(refresh, 2500);
@@ -1024,7 +1655,7 @@
     }
 
     async function saveEditWatch(id, restart, btn) {
-      await withBusy(btn, restart ? "启动中..." : "保存中...", async () => {
+      await withBusy(btn, restart ? t("busy.starting") : t("busy.saving"), async () => {
         const minVal = document.getElementById(`edit_min_${id}`).value;
         const wkVal = document.getElementById(`edit_min_weekly_${id}`).value;
         const body = {
@@ -1056,10 +1687,10 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });
-        if (!resp.ok) { toast("保存失败"); return; }
+        if (!resp.ok) { toast(t("toast.save_fail")); return; }
         editingWatchId = null;
         editingWatchFreshGoals = false;
-        toast(restart ? "已更新目标并开启新一轮托管，正在后台检查..." : "已更新续跑配置");
+        toast(restart ? t("toast.watch_restarted") : t("toast.watch_updated"));
         refresh();
         if (restart) {
           setTimeout(refresh, 2500);
@@ -1075,9 +1706,9 @@
       const now = new Date();
       const pad = n => String(n).padStart(2, "0");
       const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+      if (d.toDateString() === now.toDateString()) return t("sessions.today", { hm });
       const yest = new Date(now); yest.setDate(now.getDate() - 1);
-      if (d.toDateString() === yest.toDateString()) return `昨天 ${hm}`;
+      if (d.toDateString() === yest.toDateString()) return t("sessions.yesterday", { hm });
       return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
     }
 
@@ -1139,32 +1770,30 @@
         });
 
       if (!filtered.length) {
-        const msg = cachedSessions.length
-          ? "没有匹配的会话，试试清空搜索词或切换「全部 / 本机 / SSH」。"
-          : "该产品暂无会话记录，可展开下方“高级选项”手动填写 Session ID。";
-        box.innerHTML = `<div class="sub">${msg}</div>`;
+        const msg = cachedSessions.length ? t("sessions.no_match") : t("sessions.empty");
+        box.innerHTML = `<div class="sub">${esc(msg)}</div>`;
         return;
       }
       const modeLabel = p => {
-        if (p === "agy_cli") return "CLI 原会话接续";
-        if (p === "codex") return "原会话直投";
-        return sidecarInfo.alive ? "原会话直投 · 续跑桥在线" : "续跑桥未启用";
+        if (p === "agy_cli") return t("sessions.mode.agy_cli");
+        if (p === "codex") return t("sessions.mode.codex");
+        return sidecarInfo.alive ? t("sessions.mode.agy_online") : t("sessions.mode.agy_offline");
       };
       const rowsHtml = filtered.map(({ s, idx }) => {
         const isSel = s.session_id === selectedSessionId && (s.ssh_host || "") === selectedSessionSsh;
-        const sshTag = s.ssh_host ? ` · 🌐 ${esc(s.ssh_label || s.ssh_host)}` : " · 本机";
+        const sshTag = s.ssh_host ? ` · 🌐 ${esc(s.ssh_label || s.ssh_host)}` : ` · ${esc(t("sessions.local_tag"))}`;
         return `
           <div class="sess-row ${isSel ? 'selected' : ''}" onclick="selectSession(${idx})">
             <div class="task-top">
               <span class="sess-title">${isSel ? '✓ ' : ''}${esc(s.title)}</span>
               <span class="sess-time">${esc(fmtRelTime(s.updated_at))}</span>
             </div>
-            <div class="sess-sub">${modeLabel(s.provider)}${sshTag} · ${esc(shortPath(s.cwd, s.session_id))}</div>
+            <div class="sess-sub">${esc(modeLabel(s.provider))}${sshTag} · ${esc(shortPath(s.cwd, s.session_id))}</div>
           </div>`;
       }).join("");
       const moreHtml = hasMoreSessions
-        ? `<button type="button" style="width:100%;margin-top:4px;background:rgba(148,163,184,0.08)" onclick="loadSessions(false)">＋ 加载更多（再拉取 10 条）</button>`
-        : `<div class="sub" style="text-align:center;margin-top:4px">共显示 ${filtered.length} 条会话</div>`;
+        ? `<button type="button" style="width:100%;margin-top:4px;background:rgba(148,163,184,0.08)" onclick="loadSessions(false)">${esc(t("sessions.load_more"))}</button>`
+        : `<div class="sub" style="text-align:center;margin-top:4px">${esc(t("sessions.total", { n: filtered.length }))}</div>`;
       box.innerHTML = rowsHtml + moreHtml;
     }
 
@@ -1187,7 +1816,7 @@
         cachedSessions = [];
         nextCursor = null;
         hasMoreSessions = false;
-        box.innerHTML = `<div class="sub">正在拉取 ${currentProduct === 'codex' ? 'Codex' : 'Antigravity'} 最近会话...</div>`;
+        box.innerHTML = `<div class="sub">${esc(t("sessions.fetching", { prod: currentProduct === 'codex' ? 'Codex' : 'Antigravity' }))}</div>`;
       }
       const params = new URLSearchParams({ product: currentProduct, limit: "10" });
       if (!reset && nextCursor) params.set("cursor", nextCursor);
@@ -1195,7 +1824,7 @@
       const resp = await fetch(`/api/sessions?${params.toString()}`);
       if (reqId !== sessionsReqSeq) return;
       if (!resp.ok) {
-        box.innerHTML = `<div class="sub" style="color:var(--amber)">加载会话失败 (HTTP ${resp.status})</div>`;
+        box.innerHTML = `<div class="sub" style="color:var(--amber)">${esc(t("sessions.load_fail", { status: resp.status }))}</div>`;
         return;
       }
       const data = await resp.json();
@@ -1225,10 +1854,10 @@
         .filter(cb => cb.checked)
         .map(cb => cb.value);
       if (!checked.length) {
-        toast("请至少勾选 1 个额度池");
+        toast(t("settings.pools.min_one"));
         return;
       }
-      await withBusy(btn, "保存中...", async () => {
+      await withBusy(btn, t("busy.saving"), async () => {
         const resp = await fetch("/api/settings/display", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -1236,13 +1865,13 @@
         });
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
-          toast(err.detail || "保存显示设置失败");
+          toast(err.detail || t("settings.pools.save_fail"));
           return;
         }
         const data = await resp.json();
         visiblePools = data.visible_pools || checked;
         syncProductTabsVisibility();
-        toast("显示设置已保存（菜单栏与托盘刷新后自动同步）");
+        toast(t("settings.pools.saved"));
         refresh();
       });
     }
@@ -1270,7 +1899,7 @@
         antigravity_monthly_fee_usd: parseNum("cfg_agy_fee", false),
         antigravity_billing_day: parseNum("cfg_agy_bday", true),
       };
-      await withBusy(btn, "保存中...", async () => {
+      await withBusy(btn, t("busy.saving"), async () => {
         const resp = await fetch("/api/settings/billing", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -1278,10 +1907,10 @@
         });
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
-          toast(err.detail || "保存订阅周期失败");
+          toast(err.detail || t("settings.billing.save_fail"));
           return;
         }
-        toast("订阅周期与月费已保存");
+        toast(t("settings.billing.saved"));
         refresh();
       });
     }
@@ -1291,6 +1920,8 @@
       const show = panel.style.display === "none";
       panel.style.display = show ? "block" : "none";
       if (show) {
+        const langSel = document.getElementById("cfg_language");
+        if (langSel) langSel.value = langSetting;
         loadDisplaySettings();
         loadBillingSettings();
         loadJudgeSettings();
@@ -1324,14 +1955,15 @@
     }
 
     function renderBinaryDetected(data) {
+      cachedBinaries = data;
       document.getElementById("cfg_codex_bin").value = data.codex_bin || "";
       document.getElementById("cfg_agy_bin").value = data.agy_bin || "";
       document.getElementById("cfg_codex_detected").textContent = data.detected_codex
-        ? `当前生效：${data.detected_codex}`
-        : "当前状态：未检测到（可粘贴 codex 可执行文件完整路径）";
+        ? t("settings.bin.detected", { path: data.detected_codex })
+        : t("settings.bin.not_detected_codex");
       document.getElementById("cfg_agy_detected").textContent = data.detected_agy
-        ? `当前生效：${data.detected_agy}`
-        : "当前状态：未检测到（可粘贴 agy 可执行文件完整路径）";
+        ? t("settings.bin.detected", { path: data.detected_agy })
+        : t("settings.bin.not_detected_agy");
     }
 
     async function loadBinarySettings() {
@@ -1342,7 +1974,7 @@
     }
 
     async function saveBinarySettings(btn) {
-      await withBusy(btn, "保存并探测中...", async () => {
+      await withBusy(btn, t("settings.bin.saving"), async () => {
         const body = {
           codex_bin: document.getElementById("cfg_codex_bin").value.trim(),
           agy_bin: document.getElementById("cfg_agy_bin").value.trim(),
@@ -1354,13 +1986,13 @@
         });
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
-          toast(err.detail || "保存路径失败，请检查文件是否存在");
+          toast(err.detail || t("settings.bin.save_fail"));
           return;
         }
         const data = await resp.json();
         renderBinaryDetected(data);
         await fetch("/api/probe", { method: "POST" }).catch(() => {});
-        toast("CLI 路径已保存并重新同步额度");
+        toast(t("settings.bin.saved"));
         refresh();
       });
     }
@@ -1376,7 +2008,7 @@
         const data = await fetch("/api/settings/judge").then(r => r.json());
         const agySel = document.getElementById("cfg_agy_judge");
         const agyModels = (data.models && data.models.antigravity) || [];
-        agySel.innerHTML = `<option value="">未配置（停下后需人工确认）</option>` +
+        agySel.innerHTML = `<option value="">${esc(t("settings.judge.none"))}</option>` +
           agyModels.map(m => `<option value="${esc(m.id)}">${esc(m.label)} (${esc(m.id)})</option>`).join("");
         agySel.value = data.antigravity_judge_model || "";
 
@@ -1385,12 +2017,12 @@
         const codexModels = (data.models && data.models.codex) || [];
         const curCodex = data.codex_judge_model || "";
         const hasCur = !curCodex || codexModels.some(m => m.id === curCodex);
-        codexSel.innerHTML = `<option value="">未配置（停下后需人工确认）</option>` +
+        codexSel.innerHTML = `<option value="">${esc(t("settings.judge.none"))}</option>` +
           codexModels.map(m => {
             const txt = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id;
             return `<option value="${esc(m.id)}">${esc(txt)}</option>`;
           }).join("") +
-          `<option value="__custom__">自定义模型 ID...</option>`;
+          `<option value="__custom__">${esc(t("settings.judge.custom"))}</option>`;
         if (hasCur) {
           codexSel.value = curCodex;
           codexCustom.value = "";
@@ -1405,7 +2037,7 @@
     }
 
     async function saveJudgeSettings(btn) {
-      await withBusy(btn, "保存中...", async () => {
+      await withBusy(btn, t("busy.saving"), async () => {
         const codexSelVal = document.getElementById("cfg_codex_judge").value;
         const codexVal = codexSelVal === "__custom__"
           ? document.getElementById("cfg_codex_judge_custom").value.trim()
@@ -1420,8 +2052,8 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });
-        if (!resp.ok) { toast("保存裁判配置失败"); return; }
-        toast("裁判模型配置已保存");
+        if (!resp.ok) { toast(t("settings.judge.save_fail")); return; }
+        toast(t("settings.judge.saved"));
       });
     }
 
@@ -1436,10 +2068,10 @@
 
     async function extractGoalForSelection(btn) {
       const sid = document.getElementById("w_session_id").value.trim();
-      if (!sid) { toast("请先选择一条会话"); return; }
+      if (!sid) { toast(t("toast.select_session_first")); return; }
       const goalBox = document.getElementById("w_goal_items");
-      await withBusy(btn, "提炼中...", async () => {
-        goalBox.placeholder = "正在分析会话最近对话并提炼目标清单...";
+      await withBusy(btn, t("busy.extracting"), async () => {
+        goalBox.placeholder = t("form.goals_extracting");
         const resp = await fetch("/api/sessions/extract-goal", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1450,7 +2082,7 @@
             ssh_host: document.getElementById("w_ssh_host").value.trim() || null,
           }),
         });
-        if (!resp.ok) { toast("目标提炼失败，可手动填写"); return; }
+        if (!resp.ok) { toast(t("toast.extract_fail")); return; }
         const data = await resp.json();
         const lines = (data.items || []).map(i => i.text).filter(Boolean);
         goalBox.value = lines.length ? lines.join("\n") : (data.goal_text || "");
@@ -1470,10 +2102,10 @@
       document.getElementById("w_ssh_host").value = s.ssh_host || "";
       const sshBadge = s.ssh_host ? `<span class="badge warn">🌐 ${esc(s.ssh_label || s.ssh_host)}</span>` : "";
       const remoteSidecarBtn = (s.ssh_host && s.provider === "antigravity_desktop")
-        ? `<button type="button" class="btn-sm btn-amber" onclick="installRemoteSidecar('${esc(s.ssh_host)}', this)">部署远程续跑桥</button>`
+        ? `<button type="button" class="btn-sm btn-amber" onclick="installRemoteSidecar('${esc(s.ssh_host)}', this)">${esc(t("form.deploy_remote"))}</button>`
         : "";
       document.getElementById("selected-banner").innerHTML =
-        `<span><b>已选中：</b>${esc(s.title)} <code style="color:var(--muted);font-size:0.75rem">#${esc((s.session_id || '').slice(0, 8))}</code></span><span style="display:flex;gap:6px;align-items:center">${sshBadge}${remoteSidecarBtn}</span>`;
+        `<span><b>${esc(t("form.selected"))}</b>${esc(s.title)} <code style="color:var(--muted);font-size:0.75rem">#${esc((s.session_id || '').slice(0, 8))}</code></span><span style="display:flex;gap:6px;align-items:center">${sshBadge}${remoteSidecarBtn}</span>`;
       renderSessionsList();
       if (document.getElementById("w_mode").value === "autonomous") {
         document.getElementById("w_goal_items").value = "";
@@ -1488,11 +2120,11 @@
         const listEl = document.getElementById("sessions-list");
         listEl.classList.add("pulse");
         setTimeout(() => listEl.classList.remove("pulse"), 1400);
-        toast("请先在上方会话列表中点击选择一条对话");
+        toast(t("toast.click_session_first"));
         return;
       }
       const btn = document.getElementById("btn-submit-watch");
-      await withBusy(btn, "提交中...", async () => {
+      await withBusy(btn, t("busy.submitting"), async () => {
         const minVal = document.getElementById("w_min_pct").value;
         const wkVal = document.getElementById("w_min_weekly_pct").value;
         const mode = document.getElementById("w_mode").value;
@@ -1524,7 +2156,9 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         }).then(r => r.json());
-        toast(res.deduplicated ? "该会话已在托管中，已更新并触发后台检查" : (mode === "autonomous" ? "已开启自主托管，正在后台检查首轮状态..." : "已加入断点续跑托管，正在后台检查额度..."));
+        toast(res.deduplicated
+          ? t("toast.watch_dedup")
+          : (mode === "autonomous" ? t("toast.watch_created_auto") : t("toast.watch_created_single")));
         refresh();
         setTimeout(refresh, 2500);
         setTimeout(refresh, 7000);
@@ -1533,35 +2167,35 @@
 
     async function completeWatch(id) {
       await fetch(`/api/watches/${id}/complete`, { method: "POST" });
-      toast("已标记托管完成");
+      toast(t("toast.watch_completed"));
       refresh();
     }
 
     async function runWatchTick(btn) {
-      await withBusy(btn, "检查中...", async () => {
+      await withBusy(btn, t("busy.checking"), async () => {
         const r = await fetch("/api/watches/tick", { method: "POST" }).then(r => r.json());
-        toast(`检查完成（${(r.actions || []).length} 项）`);
+        toast(t("toast.tick_done", { n: (r.actions || []).length }));
         refresh();
       });
     }
 
     async function runWatchNow(id, btn) {
-      await withBusy(btn, "续跑中...", async () => {
+      await withBusy(btn, t("busy.resuming"), async () => {
         await fetch(`/api/watches/${id}/run-now`, { method: "POST" });
-        toast("已触发立即续跑");
+        toast(t("toast.run_now_ok"));
         refresh();
       });
     }
 
     async function pauseWatch(id) {
       await fetch(`/api/watches/${id}/pause`, { method: "POST" });
-      toast("已暂停续跑");
+      toast(t("toast.paused"));
       refresh();
     }
 
     async function resumeWatch(id) {
       await fetch(`/api/watches/${id}/resume`, { method: "POST" });
-      toast("已恢复托管，正在后台重新检查...");
+      toast(t("toast.resumed"));
       refresh();
       setTimeout(refresh, 2500);
       setTimeout(refresh, 7000);
@@ -1569,19 +2203,22 @@
 
     async function deleteWatch(id) {
       await fetch(`/api/watches/${id}`, { method: "DELETE" });
-      toast("已删除托管");
+      toast(t("toast.deleted"));
       refresh();
     }
 
     async function runProbe(btn) {
-      await withBusy(btn, "同步中...", async () => {
+      await withBusy(btn, t("busy.syncing"), async () => {
         const res = await fetch("/api/probe", { method: "POST" }).then(r => r.json());
         const triggered = (res.watch_actions || []).filter(a => a.action === "watch_completed").length;
-        toast(triggered ? `额度已同步，并自动触发了 ${triggered} 个续跑任务` : `额度同步完成（命中 ${res.synced} 个读数）`);
+        toast(triggered
+          ? t("toast.probe_triggered", { n: triggered })
+          : t("toast.probe_done", { n: res.synced }));
         refresh();
       });
     }
 
+    applyStaticI18n();
     refresh();
     loadSessions();
     loadVersion();

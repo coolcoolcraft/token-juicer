@@ -8,6 +8,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from token_juicer.i18n import t
+
 # Warm Obsidian & Tangerine palette (aligned with the orange-yellow TokenJuicer brand icon)
 _BG_OUTER = "#2d3140"
 _BG_ROOT = "#14151a"
@@ -38,13 +40,13 @@ _PILL_OK_BG = "#142e23"
 _PILL_WARN_BG = "#332611"
 _PILL_ERR_BG = "#36181e"
 
-_SOURCE_LABELS: dict[str, str] = {
-    "codex_rpc": "RPC",
-    "codex_cli": "CLI",
-    "antigravity_local": "本地探针",
-    "antigravity_api": "本地 API",
-    "agy_cli": "agy CLI",
-    "local": "本地估算",
+_SOURCE_LABEL_KEYS: dict[str, str] = {
+    "codex_rpc": "tray.src.codex_rpc",
+    "codex_cli": "tray.src.codex_cli",
+    "antigravity_local": "tray.src.antigravity_local",
+    "antigravity_api": "tray.src.antigravity_api",
+    "agy_cli": "tray.src.agy_cli",
+    "local": "tray.src.local",
 }
 
 
@@ -317,13 +319,14 @@ class _RoundedButton:
         self._variant = variant
         self._parent_bg = parent_bg
         self._h = height
+        self._pad_x = pad_x
         self._r = radius
         self._hovered = False
 
         bold = variant in ("primary", "ok")
         self._font = (font_family, font_size, "bold" if bold else "normal")
-        tk_font = tkfont.Font(family=font_family, size=font_size, weight="bold" if bold else "normal")
-        self._w = max(height + 8, tk_font.measure(text) + pad_x * 2)
+        self._tk_font = tkfont.Font(family=font_family, size=font_size, weight="bold" if bold else "normal")
+        self._w = max(height + 8, self._tk_font.measure(text) + pad_x * 2)
 
         self.canvas = tk.Canvas(
             parent,
@@ -382,6 +385,12 @@ class _RoundedButton:
         self._hovered = False
         self._draw()
 
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self._w = max(self._h + 8, self._tk_font.measure(text) + self._pad_x * 2)
+        self.canvas.configure(width=self._w)
+        self._draw()
+
     def pack(self, **kwargs: Any) -> None:
         self.canvas.pack(**kwargs)
 
@@ -390,16 +399,17 @@ class _RoundedButton:
 
 
 class _SegmentedControl:
-    """Rounded segmented pill bar for refresh interval selection."""
+    """Rounded segmented pill bar for option selection."""
 
     def __init__(
         self,
         parent: Any,
-        options: list[tuple[int, str]],
+        options: list[tuple[Any, str]],
         font_family: str,
         *,
-        on_select: Callable[[int], None],
-        initial: int = 180,
+        on_select: Callable[[Any], None],
+        initial: Any = 180,
+        seg_w: int = 42,
     ) -> None:
         import tkinter as tk
 
@@ -409,7 +419,7 @@ class _SegmentedControl:
         self._hover_idx: Optional[int] = None
         self._font = (font_family, 8)
         self._font_bold = (font_family, 8, "bold")
-        self._seg_w = 42
+        self._seg_w = seg_w
         self._h = 26
         self._w = self._seg_w * len(options) + 6
 
@@ -433,8 +443,14 @@ class _SegmentedControl:
             return int(idx)
         return None
 
-    def set_value(self, value: int) -> None:
+    def set_value(self, value: Any) -> None:
         self._selected = value
+        self._draw()
+
+    def set_options(self, options: list[tuple[Any, str]]) -> None:
+        self._options = options
+        self._w = self._seg_w * len(options) + 6
+        self.canvas.configure(width=self._w)
         self._draw()
 
     def _draw(self) -> None:
@@ -644,16 +660,17 @@ class _PoolCard:
         # 5h row
         r5 = tk.Frame(frame, bg=_BG_CARD)
         r5.pack(fill="x", pady=(8, 3))
-        tk.Label(
+        self.five_lbl = tk.Label(
             r5,
-            text="5h 窗口",
+            text=t("popover.label.win_5h", "zh"),
             bg=_BG_CARD,
             fg=_FG_SECONDARY,
             font=(font_family, 8),
-        ).pack(side="left")
+        )
+        self.five_lbl.pack(side="left")
         self.five_reset_lbl = tk.Label(
             r5,
-            text="· 未开窗",
+            text=f"· {t('tray.not_started', 'zh')}",
             bg=_BG_CARD,
             fg=_FG_MUTED,
             font=(font_family, 8),
@@ -674,16 +691,17 @@ class _PoolCard:
         # 7d row
         r7 = tk.Frame(frame, bg=_BG_CARD)
         r7.pack(fill="x", pady=(7, 3))
-        tk.Label(
+        self.week_lbl = tk.Label(
             r7,
-            text="7d 周限",
+            text=t("popover.label.win_7d", "zh"),
             bg=_BG_CARD,
             fg=_FG_SECONDARY,
             font=(font_family, 8),
-        ).pack(side="left")
+        )
+        self.week_lbl.pack(side="left")
         self.week_reset_lbl = tk.Label(
             r7,
-            text="· 未开窗",
+            text=f"· {t('tray.not_started', 'zh')}",
             bg=_BG_CARD,
             fg=_FG_MUTED,
             font=(font_family, 8),
@@ -711,13 +729,19 @@ class _PoolCard:
             anchor="w",
         )
 
-    def apply(self, data: dict[str, Any]) -> None:
+    def apply(self, data: dict[str, Any], *, lang: str = "zh") -> None:
+        self.five_lbl.config(text=t("popover.label.win_5h", lang))
+        self.week_lbl.config(text=t("popover.label.win_7d", lang))
         self.title_lbl.config(text=str(data.get("title") or ""))
         self.sub_lbl.config(text=str(data.get("subtitle") or ""))
 
         is_local = bool(data.get("is_local_estimate"))
         raw_src = str(data.get("source_label") or "")
-        src_text = "本地估算" if is_local else _SOURCE_LABELS.get(raw_src, raw_src)
+        if is_local:
+            src_text = t("tray.src.local", lang)
+        else:
+            src_key = _SOURCE_LABEL_KEYS.get(raw_src)
+            src_text = t(src_key, lang) if src_key else raw_src
         self.source_pill.configure_pill(
             src_text,
             _PILL_WARN_BG if is_local else _PILL_NEUTRAL_BG,
@@ -733,11 +757,12 @@ class _PoolCard:
             st_bg, st_fg = _PILL_OK_BG, _COLOR_GREEN
         self.status_pill.configure_pill(str(data.get("status_label") or ""), st_bg, st_fg)
 
+        not_started = t("tray.not_started", lang)
         five_pct = data.get("five_pct")
         self.five_pct_lbl.config(
             text=f"{float(five_pct):.0f}%" if five_pct is not None else "--"
         )
-        self.five_reset_lbl.config(text=f"· {data.get('five_reset') or '未开窗'}")
+        self.five_reset_lbl.config(text=f"· {data.get('five_reset') or not_started}")
         self.five_bar.set_value(
             (float(five_pct) / 100.0) if five_pct is not None else 0.0,
             _pct_color(float(five_pct) if five_pct is not None else None),
@@ -747,7 +772,7 @@ class _PoolCard:
         self.week_pct_lbl.config(
             text=f"{float(wk_pct):.0f}%" if wk_pct is not None else "--"
         )
-        self.week_reset_lbl.config(text=f"· {data.get('week_reset') or '未开窗'}")
+        self.week_reset_lbl.config(text=f"· {data.get('week_reset') or not_started}")
         self.week_bar.set_value(
             (float(wk_pct) / 100.0) if wk_pct is not None else 0.0,
             _pct_color(float(wk_pct) if wk_pct is not None else None),
@@ -755,9 +780,10 @@ class _PoolCard:
 
         usage_line = str(data.get("usage_line") or "").strip()
         if usage_line:
+            paid_off = ("已回本" in usage_line) or ("Paid off" in usage_line)
             self.usage_lbl.config(
                 text=usage_line,
-                fg=_COLOR_AMBER if "已回本" in usage_line else _FG_SECONDARY,
+                fg=_COLOR_AMBER if paid_off else _FG_SECONDARY,
             )
             if not self.usage_lbl.winfo_ismapped():
                 self.usage_lbl.pack(fill="x", pady=(6, 0))
@@ -781,6 +807,7 @@ class TrayPopover:
         on_toggle_awake: Callable[[bool], bool],
         on_toggle_auto_start: Callable[[bool], bool],
         on_change_interval: Callable[[int], None],
+        on_change_language: Optional[Callable[[str], dict[str, Any]]] = None,
         on_check_updates: Callable[[], str],
         on_quit: Callable[[], None],
     ) -> None:
@@ -796,6 +823,7 @@ class TrayPopover:
         self._on_toggle_awake = on_toggle_awake
         self._on_toggle_auto_start = on_toggle_auto_start
         self._on_change_interval = on_change_interval
+        self._on_change_language = on_change_language
         self._on_check_updates = on_check_updates
         self._on_quit = on_quit
 
@@ -807,6 +835,8 @@ class TrayPopover:
         self._hide_after_id: Optional[str] = None
         self._last_hidden_at: float = 0.0
         self._current_interval = 180
+        self._lang = "zh"
+        self._lang_setting = "auto"
         self._logo_photo: Any = None
 
         self.root = tk.Tk()
@@ -842,6 +872,7 @@ class TrayPopover:
 
     def _build_ui(self) -> None:
         tk = self._tk
+        lang = self._lang
         body = tk.Frame(self.root, bg=_BG_ROOT, padx=14, pady=13)
         body.pack(fill="both", expand=True, padx=1, pady=1)
 
@@ -862,7 +893,7 @@ class TrayPopover:
         ).pack(anchor="w")
         self.updated_lbl = tk.Label(
             title_col,
-            text="正在同步...",
+            text=t("popover.syncing", lang),
             bg=_BG_ROOT,
             fg=_FG_MUTED,
             font=(self._font, 8),
@@ -872,7 +903,7 @@ class TrayPopover:
 
         self.refresh_btn = _RoundedButton(
             header,
-            "刷新",
+            t("popover.btn.refresh", lang),
             self._trigger_refresh,
             self._font,
             parent_bg=_BG_ROOT,
@@ -909,14 +940,15 @@ class TrayPopover:
         watch_card.canvas.pack(fill="x", pady=(9, 0))
         watch_box = watch_card.frame
 
-        tk.Label(
+        self.watch_title_lbl = tk.Label(
             watch_box,
-            text="续跑托管",
+            text=t("popover.label.watches", lang),
             bg=_BG_CARD_SUB,
             fg=_FG_PRIMARY,
             font=(self._font, 9, "bold"),
             anchor="w",
-        ).pack(anchor="w", pady=(0, 4))
+        )
+        self.watch_title_lbl.pack(anchor="w", pady=(0, 4))
 
         self.watches_frame = tk.Frame(watch_box, bg=_BG_CARD_SUB)
         self.watches_frame.pack(fill="x")
@@ -940,32 +972,54 @@ class TrayPopover:
         # 5. Settings rows
         row_int = tk.Frame(body, bg=_BG_ROOT)
         row_int.pack(fill="x", pady=(0, 8))
-        tk.Label(
+        self.refresh_lbl = tk.Label(
             row_int,
-            text="自动刷新",
+            text=t("popover.label.auto_refresh", lang),
             bg=_BG_ROOT,
             fg=_FG_SECONDARY,
             font=(self._font, 9),
-        ).pack(side="left")
+        )
+        self.refresh_lbl.pack(side="left")
 
         self.interval_seg = _SegmentedControl(
             row_int,
-            [(60, "1分"), (180, "3分"), (300, "5分"), (900, "15分")],
+            self._interval_options(lang),
             self._font,
             on_select=self._select_interval,
             initial=self._current_interval,
         )
         self.interval_seg.canvas.pack(side="right")
 
-        row_launch = tk.Frame(body, bg=_BG_ROOT)
-        row_launch.pack(fill="x", pady=(0, 8))
-        tk.Label(
-            row_launch,
-            text="登录时自动启动",
+        row_lang = tk.Frame(body, bg=_BG_ROOT)
+        row_lang.pack(fill="x", pady=(0, 8))
+        self.lang_lbl = tk.Label(
+            row_lang,
+            text=t("popover.label.language", lang),
             bg=_BG_ROOT,
             fg=_FG_SECONDARY,
             font=(self._font, 9),
-        ).pack(side="left")
+        )
+        self.lang_lbl.pack(side="left")
+        self.lang_seg = _SegmentedControl(
+            row_lang,
+            self._lang_options(lang),
+            self._font,
+            on_select=self._select_language,
+            initial=self._lang_setting,
+            seg_w=54,
+        )
+        self.lang_seg.canvas.pack(side="right")
+
+        row_launch = tk.Frame(body, bg=_BG_ROOT)
+        row_launch.pack(fill="x", pady=(0, 8))
+        self.launch_lbl = tk.Label(
+            row_launch,
+            text=t("popover.label.auto_start", lang),
+            bg=_BG_ROOT,
+            fg=_FG_SECONDARY,
+            font=(self._font, 9),
+        )
+        self.launch_lbl.pack(side="left")
         self.launch_switch = _ToggleSwitch(
             row_launch, initial=False, on_toggle=self._handle_auto_start
         )
@@ -973,13 +1027,14 @@ class TrayPopover:
 
         row_awake = tk.Frame(body, bg=_BG_ROOT)
         row_awake.pack(fill="x")
-        tk.Label(
+        self.awake_lbl = tk.Label(
             row_awake,
-            text="过夜值守（防休眠·照常锁屏）",
+            text=t("popover.label.keep_awake", lang),
             bg=_BG_ROOT,
             fg=_FG_SECONDARY,
             font=(self._font, 9),
-        ).pack(side="left")
+        )
+        self.awake_lbl.pack(side="left")
         self.awake_switch = _ToggleSwitch(
             row_awake, initial=False, on_toggle=self._handle_awake
         )
@@ -992,9 +1047,9 @@ class TrayPopover:
         footer = tk.Frame(body, bg=_BG_ROOT)
         footer.pack(fill="x")
 
-        _RoundedButton(
+        self.open_web_btn = _RoundedButton(
             footer,
-            "会话续跑台",
+            t("popover.btn.open_web", lang),
             self._handle_open_web,
             self._font,
             parent_bg=_BG_ROOT,
@@ -1003,11 +1058,12 @@ class TrayPopover:
             height=30,
             pad_x=13,
             radius=8,
-        ).pack(side="left")
+        )
+        self.open_web_btn.pack(side="left")
 
-        _RoundedButton(
+        self.check_resume_btn = _RoundedButton(
             footer,
-            "检查续跑",
+            t("popover.btn.check_resume", lang),
             self._trigger_watch_tick,
             self._font,
             parent_bg=_BG_ROOT,
@@ -1016,11 +1072,12 @@ class TrayPopover:
             height=30,
             pad_x=11,
             radius=8,
-        ).pack(side="left", padx=(7, 0))
+        )
+        self.check_resume_btn.pack(side="left", padx=(7, 0))
 
-        _RoundedButton(
+        self.quit_btn = _RoundedButton(
             footer,
-            "退出",
+            t("popover.btn.quit", lang),
             self._handle_quit,
             self._font,
             parent_bg=_BG_ROOT,
@@ -1029,11 +1086,12 @@ class TrayPopover:
             height=28,
             pad_x=9,
             radius=7,
-        ).pack(side="right")
+        )
+        self.quit_btn.pack(side="right")
 
-        _RoundedButton(
+        self.update_btn = _RoundedButton(
             footer,
-            "更新",
+            t("popover.btn.update", lang),
             self._trigger_check_updates,
             self._font,
             parent_bg=_BG_ROOT,
@@ -1042,12 +1100,50 @@ class TrayPopover:
             height=28,
             pad_x=9,
             radius=7,
-        ).pack(side="right", padx=(0, 2))
+        )
+        self.update_btn.pack(side="right", padx=(0, 2))
+
+    @staticmethod
+    def _interval_options(lang: str) -> list[tuple[int, str]]:
+        return [
+            (60, t("popover.interval.1m", lang)),
+            (180, t("popover.interval.3m", lang)),
+            (300, t("popover.interval.5m", lang)),
+            (900, t("popover.interval.15m", lang)),
+        ]
+
+    @staticmethod
+    def _lang_options(lang: str) -> list[tuple[str, str]]:
+        return [
+            ("auto", t("popover.lang.auto", lang)),
+            ("zh", t("popover.lang.zh", lang)),
+            ("en", t("popover.lang.en", lang)),
+        ]
+
+    def _reapply_language(self, lang: str) -> None:
+        self._lang = lang
+        self.refresh_btn.set_text(t("popover.btn.refresh", lang))
+        self.watch_title_lbl.config(text=t("popover.label.watches", lang))
+        self.refresh_lbl.config(text=t("popover.label.auto_refresh", lang))
+        self.interval_seg.set_options(self._interval_options(lang))
+        self.lang_lbl.config(text=t("popover.label.language", lang))
+        self.lang_seg.set_options(self._lang_options(lang))
+        self.launch_lbl.config(text=t("popover.label.auto_start", lang))
+        self.awake_lbl.config(text=t("popover.label.keep_awake", lang))
+        self.open_web_btn.set_text(t("popover.btn.open_web", lang))
+        self.check_resume_btn.set_text(t("popover.btn.check_resume", lang))
+        self.update_btn.set_text(t("popover.btn.update", lang))
+        self.quit_btn.set_text(t("popover.btn.quit", lang))
 
     def _select_interval(self, seconds: int) -> None:
         self._current_interval = seconds
         self._on_change_interval(seconds)
-        self.show_banner(f"已将自动刷新间隔调整为 {seconds // 60} 分钟")
+        self.show_banner(t("tray.msg.interval_changed", self._lang, mins=seconds // 60))
+
+    def _select_language(self, lang_setting: str) -> None:
+        self._lang_setting = str(lang_setting)
+        if self._on_change_language:
+            self._run_async(lambda: self._on_change_language(self._lang_setting), "")
 
     def _handle_auto_start(self, enabled: bool) -> None:
         actual = self._on_toggle_auto_start(enabled)
@@ -1074,37 +1170,44 @@ class TrayPopover:
         fn: Callable[[], dict[str, Any]],
         busy_msg: str,
     ) -> None:
-        self.show_banner(busy_msg)
+        if busy_msg:
+            self.show_banner(busy_msg)
 
         def _worker() -> None:
             try:
                 snap = fn()
             except Exception as exc:
-                snap = {"action_message": f"操作失败: {exc}"}
+                snap = {"action_message": t("tray.msg.action_failed", self._lang, err=exc)}
             self.schedule_apply(snap)
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _trigger_refresh(self) -> None:
-        self._run_async(self._on_refresh, "正在刷新额度...")
+        self._run_async(self._on_refresh, t("tray.msg.refreshing", self._lang))
 
     def _trigger_watch_tick(self) -> None:
-        self._run_async(self._on_run_tick, "正在检查续跑托管...")
+        self._run_async(self._on_run_tick, t("tray.msg.checking_watches", self._lang))
 
     def _trigger_run_watch(self, watch_id: str) -> None:
-        self._run_async(lambda: self._on_run_watch_now(watch_id), "正在触发立即续跑...")
+        self._run_async(
+            lambda: self._on_run_watch_now(watch_id),
+            t("tray.msg.running_watch", self._lang),
+        )
 
     def _trigger_pause_watch(self, watch_id: str) -> None:
-        self._run_async(lambda: self._on_pause_watch(watch_id), "正在暂停托管...")
+        self._run_async(
+            lambda: self._on_pause_watch(watch_id),
+            t("tray.msg.pausing_watch", self._lang),
+        )
 
     def _trigger_check_updates(self) -> None:
-        self.show_banner("正在检查 GitHub 新版本...")
+        self.show_banner(t("tray.msg.checking_updates", self._lang))
 
         def _worker() -> None:
             try:
                 msg = self._on_check_updates()
             except Exception as exc:
-                msg = f"检查更新失败: {exc}"
+                msg = t("tray.msg.update_failed", self._lang, err=exc)
             self.schedule_banner(msg)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -1139,14 +1242,14 @@ class TrayPopover:
 
             self._modal_open = True
             try:
-                msg = (
-                    f"发现新版本 v{latest_ver}（当前 v{current_ver}）。\n\n"
-                    "是否立即下载、SHA256 校验并自动替换更新？\n"
-                    "更新完成后将自动重启 TokenJuicer。\n\n"
-                    "（点「否」打开 GitHub 发布页，点「取消」暂不更新）"
+                msg = t(
+                    "tray.update.dialog_body",
+                    self._lang,
+                    latest=latest_ver,
+                    current=current_ver,
                 )
                 result["choice"] = messagebox.askyesnocancel(
-                    "TokenJuicer 发现新版本",
+                    t("tray.update.dialog_title", self._lang),
                     msg,
                     parent=self.root,
                 )
@@ -1165,15 +1268,23 @@ class TrayPopover:
 
     def apply_snapshot(self, snapshot: dict[str, Any]) -> None:
         tk = self._tk
+        eff_lang = str(snapshot.get("effective_language") or self._lang)
+        if eff_lang != self._lang:
+            self._reapply_language(eff_lang)
+        if "language" in snapshot:
+            self._lang_setting = str(snapshot["language"] or "auto")
+            self.lang_seg.set_value(self._lang_setting)
+
+        lang = self._lang
         updated = snapshot.get("updated_at")
         if updated:
-            self.updated_lbl.config(text=f"更新于 {updated}")
+            self.updated_lbl.config(text=t("popover.updated_at", lang, time=updated))
 
         pools = snapshot.get("pools") or []
         visible_count = min(len(pools), len(self.cards))
         for idx, card in enumerate(self.cards):
             if idx < visible_count:
-                card.apply(pools[idx])
+                card.apply(pools[idx], lang=lang)
                 card.outer.pack_forget()
                 card.outer.pack(fill="x", pady=(0, 8 if idx < visible_count - 1 else 0))
             else:
@@ -1200,7 +1311,7 @@ class TrayPopover:
                 if wid:
                     _RoundedButton(
                         row,
-                        "暂停",
+                        t("popover.btn.pause", lang),
                         lambda x=wid: self._trigger_pause_watch(x),
                         self._font,
                         parent_bg=_BG_CARD_SUB,
@@ -1212,7 +1323,7 @@ class TrayPopover:
                     ).pack(side="right", padx=(4, 0))
                     _RoundedButton(
                         row,
-                        "续跑",
+                        t("popover.btn.resume_now", lang),
                         lambda x=wid: self._trigger_run_watch(x),
                         self._font,
                         parent_bg=_BG_CARD_SUB,
@@ -1225,7 +1336,7 @@ class TrayPopover:
         else:
             tk.Label(
                 self.watches_frame,
-                text="暂无托管续跑会话（点击下方打开会话续跑台）",
+                text=t("popover.label.empty_watches", lang),
                 bg=_BG_CARD_SUB,
                 fg=_FG_MUTED,
                 font=(self._font, 8),
