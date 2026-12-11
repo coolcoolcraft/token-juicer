@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,36 @@ _cached_result: Optional[dict] = None
 _cached_at: float = 0.0
 
 _TAG_URL_RE = re.compile(r"/releases/tag/([^/?#]+)")
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """Build an HTTPS SSLContext that works inside PyInstaller macOS/Windows GUI bundles.
+
+    Standalone PyInstaller Python on macOS launched from a GUI app does not inherit
+    shell SSL_CERT_FILE env vars and often fails with CERTIFICATE_VERIFY_FAILED unless
+    a CA bundle (certifi or macOS /etc/ssl/cert.pem) is explicitly loaded.
+    """
+    try:
+        import certifi  # type: ignore[import-untyped]
+
+        cafile = certifi.where()
+        if cafile and Path(cafile).is_file():
+            return ssl.create_default_context(cafile=cafile)
+    except Exception:
+        pass
+
+    for candidate in (
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+    ):
+        if Path(candidate).is_file():
+            try:
+                return ssl.create_default_context(cafile=candidate)
+            except Exception:
+                continue
+
+    return ssl.create_default_context()
 
 
 def parse_semver(version: str) -> tuple[int, ...]:
@@ -69,7 +100,10 @@ def _fetch_via_web_redirect(
 ) -> tuple[str, str]:
     """Fetch latest tag from github.com/<repo>/releases/latest 302 Location header."""
     latest_url = f"https://github.com/{repo}/releases/latest"
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=_build_ssl_context()),
+        _NoRedirectHandler(),
+    )
     last_exc: Optional[Exception] = None
 
     for method in ("HEAD", "GET"):
@@ -137,7 +171,7 @@ def _fetch_via_releases_atom(
             "User-Agent": user_agent,
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
         raw = resp.read(256 * 1024)
     return _parse_releases_atom(raw, repo)
 
@@ -156,7 +190,7 @@ def _fetch_via_rest_api(
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(api_url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     tag = str(data.get("tag_name") or "").strip()
     if not tag:
@@ -264,7 +298,7 @@ def _sha256_file(path: Path) -> str:
 
 def _download_file(url: str, dest: Path, user_agent: str, timeout: float = 120.0) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": user_agent})
-    with urllib.request.urlopen(req, timeout=timeout) as resp, dest.open("wb") as out:
+    with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp, dest.open("wb") as out:
         while True:
             chunk = resp.read(65536)
             if not chunk:
@@ -282,7 +316,7 @@ def _fetch_expected_sha256(
     sums_url = f"https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt"
     req = urllib.request.Request(sums_url, headers={"User-Agent": user_agent})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
             text = resp.read(64 * 1024).decode("utf-8", errors="replace")
         return parse_sha256sums(text).get(asset_name)
     except (urllib.error.URLError, TimeoutError, OSError):
@@ -299,16 +333,20 @@ def _safe_extract_zip(zip_path: Path, extract_dir: Path) -> None:
         zf.extractall(extract_root)
 
 
+def _is_macos_translocated(path: Path) -> bool:
+    return "/AppTranslocation/" in str(path)
+
+
 def _resolve_macos_app_dest() -> Path:
     env_app = (os.environ.get("TOKEN_JUICER_APP_PATH") or "").strip()
     if env_app:
         p = Path(env_app).expanduser()
-        if p.name.endswith(".app"):
+        if p.name.endswith(".app") and not _is_macos_translocated(p):
             return p
     # If invoked via bundled TokenJuicer.app/Contents/Helpers/juicer
     exe = Path(sys.executable).resolve()
     for parent in exe.parents:
-        if parent.name == "TokenJuicer.app":
+        if parent.name == "TokenJuicer.app" and not _is_macos_translocated(parent):
             return parent
     return Path("/Applications/TokenJuicer.app")
 
@@ -323,11 +361,16 @@ def _resolve_windows_install_dir() -> Path:
     return Path(local_app) / "TokenJuicer"
 
 
-def _spawn_macos_swap_helper(tmp_dir: Path, new_app: Path, app_dest: Path) -> None:
+def _spawn_macos_swap_helper(tmp_dir: Path, new_app: Path, app_dest: Path) -> Path:
     script_path = tmp_dir / "apply_update.sh"
     bin_link = Path.home() / ".local" / "bin" / "juicer"
+    update_log = _juicer_home_dir() / "update.log"
     script = f"""#!/usr/bin/env bash
 set -u
+LOG_FILE={shlex.quote(str(update_log))}
+log() {{ echo "$(date '+%Y-%m-%d %H:%M:%S') [updater] $*" >> "$LOG_FILE"; }}
+
+log "Starting macOS self-update -> {app_dest}"
 sleep 0.8
 pkill -x TokenJuicerBar >/dev/null 2>&1 || true
 pkill -f "Contents/Helpers/juicer web" >/dev/null 2>&1 || true
@@ -343,9 +386,13 @@ BACKUP_APP="${{APP_DEST}}.bak"
 
 rm -rf "$BACKUP_APP" >/dev/null 2>&1 || true
 if [ -d "$APP_DEST" ]; then
-  mv "$APP_DEST" "$BACKUP_APP" || exit 1
+  if ! mv "$APP_DEST" "$BACKUP_APP"; then
+    log "ERROR: Failed to move existing $APP_DEST to backup"
+    exit 1
+  fi
 fi
 if ! mv "$NEW_APP" "$APP_DEST"; then
+  log "ERROR: Failed to install new app into $APP_DEST, restoring backup"
   [ -d "$BACKUP_APP" ] && mv "$BACKUP_APP" "$APP_DEST" >/dev/null 2>&1 || true
   exit 1
 fi
@@ -357,17 +404,22 @@ if [ -x "$APP_DEST/Contents/Helpers/juicer" ]; then
   ln -sf "$APP_DEST/Contents/Helpers/juicer" {shlex.quote(str(bin_link))}
 fi
 open "$APP_DEST" >/dev/null 2>&1 || true
+log "macOS self-update completed successfully"
 rm -rf "$TMP_DIR" >/dev/null 2>&1 || true
 """
     script_path.write_text(script, encoding="utf-8")
     script_path.chmod(0o700)
-    subprocess.Popen(
-        ["/bin/bash", str(script_path)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    with update_log.open("a", encoding="utf-8", errors="replace") as log_fh:
+        log_fh.write(f"\n--- spawning {script_path} ---\n")
+        log_fh.flush()
+        subprocess.Popen(
+            ["/bin/bash", str(script_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    return update_log
 
 
 def _ps_quote(value: str) -> str:

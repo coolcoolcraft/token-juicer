@@ -503,7 +503,7 @@
     }
     NSMutableDictionary *env = [t.environment mutableCopy] ?: [NSMutableDictionary dictionary];
     NSString *bundlePath = NSBundle.mainBundle.bundlePath;
-    if ([bundlePath hasSuffix:@".app"]) {
+    if ([bundlePath hasSuffix:@".app"] && ![bundlePath containsString:@"/AppTranslocation/"]) {
         env[@"TOKEN_JUICER_APP_PATH"] = bundlePath;
     }
     t.environment = env;
@@ -556,7 +556,7 @@
         } @catch (NSException *ignored) {}
         NSDictionary *info = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         BOOL hasUpdate = [info isKindOfClass:[NSDictionary class]] && [info[@"has_update"] boolValue];
-        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.2.9") : @"0.2.9";
+        NSString *curVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"current_version"] ?: @"0.2.10") : @"0.2.10";
         NSString *latVer = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_version"] ?: curVer) : curVer;
         NSString *latTag = [info isKindOfClass:[NSDictionary class]] ? (info[@"latest_tag"] ?: [@"v" stringByAppendingString:latVer]) : [@"v" stringByAppendingString:latVer];
         NSString *relUrl = [info isKindOfClass:[NSDictionary class]] ? (info[@"release_url"] ?: @"") : @"";

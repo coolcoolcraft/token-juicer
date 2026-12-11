@@ -40,6 +40,9 @@ clang -O2 -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
   -o "$APP_OUT/Contents/MacOS/TokenJuicerBar"
 
 cp "$MACOS_DIR/Info.plist" "$APP_OUT/Contents/Info.plist"
+APP_VERSION="$(python3 -c "import re, pathlib; m = re.search(r'^version\s*=\s*\"([^\"]+)\"', pathlib.Path('$ROOT_DIR/pyproject.toml').read_text(encoding='utf-8'), re.M); print(m.group(1) if m else '0.1.0')" 2>/dev/null || echo '0.1.0')"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP_OUT/Contents/Info.plist" >/dev/null 2>&1 || true
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VERSION" "$APP_OUT/Contents/Info.plist" >/dev/null 2>&1 || true
 if [ -f "$MACOS_DIR/AppIcon.icns" ]; then
   cp "$MACOS_DIR/AppIcon.icns" "$APP_OUT/Contents/Resources/AppIcon.icns"
 fi
@@ -64,7 +67,10 @@ if [ -z "$SIGN_ID" ]; then
   fi
 fi
 
-echo "🔏 Signing with identity: $SIGN_ID"
+echo "🔏 Signing v$APP_VERSION with identity: $SIGN_ID"
+if [ -f "$APP_OUT/Contents/Helpers/juicer" ]; then
+  codesign --force --sign "$SIGN_ID" "$APP_OUT/Contents/Helpers/juicer" >/dev/null 2>&1 || true
+fi
 codesign --force --deep --sign "$SIGN_ID" "$APP_OUT" >/dev/null 2>&1
 
 echo "✅ Built: $APP_OUT"

@@ -2,6 +2,13 @@
 
 所有正式版本的更新说明均维护在此文件中。GitHub Actions 在发布新 tag 时会自动提取对应版本内容写入 GitHub Release。
 
+## v0.2.10
+
+### 修复与优化
+- **macOS GUI 环境下检查更新 SSL 证书修复**：PyInstaller 打包内置 `certifi` 根证书数据，自更新模块所有 HTTPS 请求统一加载 `certifi` / macOS 系统 `/etc/ssl/cert.pem` 证书链，彻底解决菜单栏点击「更新」时偶发报 `CERTIFICATE_VERIFY_FAILED` 导致检查更新失败的问题。
+- **macOS App Translocation 沙箱与更新日志加固**：自动识别并绕过只读 `/AppTranslocation/` 沙箱路径，确保自更新始终精确替换 `/Applications/TokenJuicer.app`，同时将 macOS 自更新过程完整写入 `~/.token_juicer/update.log`。
+- **macOS 打包版本号与一键安装优化**：构建 `.app` 时自动将真实版本号写入 `Info.plist` 并规范签发内置 `juicer`；`scripts/install.sh` 新增 `SHA256SUMS.txt` 自动校验与旧版 Web 进程清理，配合一行命令安装实现零隔离弹窗开箱即用。
+
 ## v0.2.9
 
 ### 新增与优化

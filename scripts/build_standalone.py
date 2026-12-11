@@ -54,6 +54,10 @@ def _common_pyinstaller_args() -> list[str]:
         "uvicorn.protocols.http.auto",
         "--hidden-import",
         "uvicorn.lifespan.on",
+        "--hidden-import",
+        "certifi",
+        "--collect-data",
+        "certifi",
     ]
 
 

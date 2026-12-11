@@ -64,12 +64,13 @@
 
 ### macOS
 
-一行命令，自动安装菜单栏 App 到 `/Applications/TokenJuicer.app`，并链接全局 `juicer` 命令到 `~/.local/bin/juicer`：
+**推荐一行命令安装**（自动下载并核对 `SHA256`、安装到 `/Applications/TokenJuicer.app`、自动清除 macOS 隔离属性并链接 `~/.local/bin/juicer`，**不会触发“无法验证开发者”弹窗**）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/coolcoolcraft/token-juicer/main/scripts/install.sh | bash
 ```
 
+- 如果是从浏览器手动下载 `TokenJuicer-macos.zip` 解压拖入 `/Applications`，由于开源版未使用付费 Apple Developer 公证证书，首次打开前请先执行一次 `xattr -dr com.apple.quarantine /Applications/TokenJuicer.app`（否则 macOS 会拦截或将应用放进只读沙箱，影响内置 `juicer` 与自动更新）。
 - 如果终端提示 `juicer: command not found`，将 `~/.local/bin` 加入系统 `PATH` 即可。
 - 如果使用 **Antigravity** 续跑：安装脚本已自动部署本地桥接组件，首次使用需在 Antigravity 左侧 **Automations** 面板中手动启用一次 **「TokenJuicer 续跑桥」**。
 
