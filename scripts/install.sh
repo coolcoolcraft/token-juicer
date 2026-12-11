@@ -44,7 +44,7 @@ echo "📦 Extracting TokenJuicer.app..."
 ditto -x -k "$TMP_DIR/TokenJuicer-macos.zip" "$TMP_DIR/extracted"
 
 pkill -x TokenJuicerBar >/dev/null 2>&1 || true
-pkill -f "Contents/Helpers/juicer web" >/dev/null 2>&1 || true
+pkill -f "juicer web" >/dev/null 2>&1 || true
 sleep 0.4
 
 rm -rf "$APP_DEST"

@@ -373,7 +373,7 @@ log() {{ echo "$(date '+%Y-%m-%d %H:%M:%S') [updater] $*" >> "$LOG_FILE"; }}
 log "Starting macOS self-update -> {app_dest}"
 sleep 0.8
 pkill -x TokenJuicerBar >/dev/null 2>&1 || true
-pkill -f "Contents/Helpers/juicer web" >/dev/null 2>&1 || true
+pkill -f "juicer web" >/dev/null 2>&1 || true
 for _ in 1 2 3 4 5 6; do
   pgrep -x TokenJuicerBar >/dev/null 2>&1 || break
   sleep 0.3

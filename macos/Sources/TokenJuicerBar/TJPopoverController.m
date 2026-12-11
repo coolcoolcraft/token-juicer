@@ -187,12 +187,20 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
             [_metersContainer addSubview:v];
         }
 
+        [_sourcePill setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [_statusPill setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [_sourcePill setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [_statusPill setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [_titleLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [_subtitleLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+
         [NSLayoutConstraint activateConstraints:@[
             [_titleLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:9],
             [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
 
             [_subtitleLabel.firstBaselineAnchor constraintEqualToAnchor:_titleLabel.firstBaselineAnchor],
             [_subtitleLabel.leadingAnchor constraintEqualToAnchor:_titleLabel.trailingAnchor constant:5],
+            [_subtitleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_sourcePill.leadingAnchor constant:-6],
 
             [_statusPill.centerYAnchor constraintEqualToAnchor:_titleLabel.centerYAnchor],
             [_statusPill.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
@@ -251,10 +259,20 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     return [NSColor systemGreenColor];
 }
 
++ (NSString *)shortSourceLabel:(NSString *)raw {
+    if ([raw isEqualToString:@"codex_rpc"]) return @"RPC";
+    if ([raw isEqualToString:@"codex_cli"]) return @"CLI";
+    if ([raw isEqualToString:@"antigravity_local"]) return @"本地探针";
+    if ([raw isEqualToString:@"antigravity_api"]) return @"本地 API";
+    if ([raw isEqualToString:@"agy_cli"]) return @"agy CLI";
+    if ([raw isEqualToString:@"local"]) return @"本地估算";
+    return raw ?: @"";
+}
+
 - (void)applyQuota:(TJPoolQuota *)quota {
     self.titleLabel.stringValue = quota.displayName ?: @"";
     self.subtitleLabel.stringValue = quota.subtitle ?: @"";
-    self.sourcePill.stringValue = [NSString stringWithFormat:@" %@ ", quota.source ?: @""];
+    self.sourcePill.stringValue = [NSString stringWithFormat:@" %@ ", [TJPoolCardView shortSourceLabel:quota.source]];
 
     NSColor *stColor = [quota statusColor];
     self.statusPill.stringValue = [NSString stringWithFormat:@" %@ ", [quota statusLabel]];
