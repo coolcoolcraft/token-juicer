@@ -2,6 +2,27 @@
 
 所有正式版本的更新说明均维护在此文件中。GitHub Actions 在发布新 tag 时会自动提取对应版本内容写入 GitHub Release。
 
+## v0.4.0
+
+### Highlights / 新增与优化
+- **Complete SSH Autonomous Supervision Loop (补齐 SSH 远程会话持续自主托管闭环)**：
+  - Added remote transcript inspection (`fetch_remote_antigravity_transcript_details`) and remote Sidecar metadata queries (`get_metadata_via_remote_sidecar`) for Antigravity SSH sessions, resolving the `OBSERVING` stall in autonomous mode.
+  - Enabled remote `verify_cmd` execution (with SSH exit-255 transport-error protection) and remote `git diff --stat` in `supervisor.py` for both Codex and Antigravity SSH watches.
+  - Added `last_user_at` extraction for local and SSH Antigravity sessions so human takeover (`human_takeover`) auto-pauses autonomous supervision reliably.
+- **Zero-Friction Overnight UX (零踩坑过夜体验升级)**：
+  - **Auto Keep-Awake While Watching**：Added `auto_keep_awake_while_watching` (default `true`) synced across Web Console, macOS Menu Bar, and Windows Tray—automatically inhibits system sleep while watches are active and releases once finished.
+  - **Inline Lightweight Judge Setup**：Switching to Autonomous mode now surfaces an inline recommended lightweight judge model picker right inside the form (auto-saving on submit if unconfigured).
+  - **Plain-Language Pool Status Badges**：Replaced internal scheduler enums on Web quota cards with intuitive bilingual resume-readiness badges and friendly probe source labels.
+- **1-Click Quick Watch, Overnight Summary & Sidecar Step Guide (1 击托管 + 早安战报 + 续跑桥步进引导)**：
+  - Added **1-Click Quick Watch** (`POST /api/watches/quick-add`, `juicer watch-quick --json`) directly in macOS Menu Bar and Windows Tray to watch the latest active session in one click.
+  - Added **Overnight Summary Card** (`GET /api/overnight-summary`) on the Web Console summarizing recent automated rounds, completed sessions, token consumption, and equivalent API value.
+  - Added inline **Antigravity Sidecar Step Guide** when selecting a local or SSH Antigravity session whose bridge is not yet running.
+
+### Engineering & Architecture / 架构与稳定性加固
+- **SQLite Concurrency Safety**：Added `threading.RLock` and `PRAGMA busy_timeout=5000` across `JuicerDB` operations to eliminate concurrent write races between FastAPI request threads and background watcher loops.
+- **Dynamic Multi-Provider Foundation & macOS Probe Convergence**：Derived visible pools, tray metadata, and provider billing dynamically from `ProviderRegistry`; added `juicer status --probe --json` consumed by macOS `TokenJuicerBar` (and fixed `observing` / `needs_attention` watch queries).
+- **Modular Static Web & Tray UI**：Split `index.html` into zero-build `index.html` + `styles.css` + `i18n.js` + `app.js` served via `/static`, and extracted `tray_theme.py` from `tray_popover.py`.
+
 ## v0.3.1
 
 ### Fixes / 修复与优化

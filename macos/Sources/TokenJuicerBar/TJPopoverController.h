@@ -14,6 +14,7 @@ NSImage *TJRenderMenuBarMeterIcon(NSArray<TJPoolQuota *> *pools);
 - (void)popoverDidToggleKeepAwake:(BOOL)enabled;
 - (void)popoverDidRequestOpenWeb;
 - (void)popoverDidRequestRunTick;
+- (void)popoverDidRequestQuickWatch;
 - (void)popoverDidRequestRunWatchNow:(NSString *)watchId;
 - (void)popoverDidRequestPauseWatch:(NSString *)watchId;
 - (void)popoverDidRequestCheckUpdates;

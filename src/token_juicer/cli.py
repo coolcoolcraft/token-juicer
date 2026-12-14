@@ -237,12 +237,67 @@ def probe() -> None:
 
 
 @app.command()
-def status() -> None:
+def status(
+    json_output: bool = typer.Option(
+        False, "--json", help="以 JSON 格式输出当前所有算力池与活跃托管状态"
+    ),
+    run_probe: bool = typer.Option(
+        False, "--probe", help="输出前先执行一次 L1/L2 探针同步"
+    ),
+) -> None:
     """查看三大算力池当前水位、周配速、钳位状态与队列统计。"""
+    import json
+    from datetime import datetime
+
     cfg = JuicerConfig.load()
     engine = JuicerEngine(cfg, dry_run=False)
-    evals = engine.evaluate_all_pools()
+    now = datetime.now().astimezone()
+    if run_probe:
+        engine.sync_probes(now=now)
+    evals = engine.evaluate_all_pools(now=now)
     pools = {p.pool_id: p for p in engine.db.list_pools()}
+
+    if json_output:
+        payload = {
+            "now": now.isoformat(),
+            "visible_pools": [
+                p.value if hasattr(p, "value") else str(p)
+                for p in cfg.effective_visible_pools()
+            ],
+            "pools": [
+                {
+                    "pool_id": ev.pool_id.value,
+                    "display_name": (
+                        pools[ev.pool_id].display_name
+                        if ev.pool_id in pools
+                        else ev.pool_id.value
+                    ),
+                    "probe_source": ev.probe_source,
+                    "window_remaining_pct": round(float(ev.window_remaining_pct), 2),
+                    "weekly_remaining_pct": (
+                        round(float(ev.weekly_remaining_pct), 2)
+                        if ev.weekly_remaining_pct is not None
+                        else None
+                    ),
+                    "window_reset_at": (
+                        pools[ev.pool_id].window_reset_at.isoformat()
+                        if ev.pool_id in pools and pools[ev.pool_id].window_reset_at
+                        else None
+                    ),
+                    "weekly_reset_at": (
+                        pools[ev.pool_id].weekly_reset_at.isoformat()
+                        if ev.pool_id in pools and pools[ev.pool_id].weekly_reset_at
+                        else None
+                    ),
+                    "clamped_by_weekly": bool(ev.clamped_by_weekly),
+                    "decision": ev.decision.value,
+                    "reason": ev.reason,
+                }
+                for ev in evals
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+        return
 
     table = Table(title="🍹 TokenJuicer 三大算力池实时水位")
     table.add_column("算力池", style="cyan")
@@ -560,6 +615,31 @@ def watch_pause(
     w.updated_at = datetime.now().astimezone()
     engine.db.update_watch(w)
     console.print(f"[yellow]已暂停续跑[/yellow] `{watch_id}` ({w.session_title})")
+
+
+@app.command("watch-quick")
+def watch_quick(
+    product: Optional[str] = typer.Option(None, "--product", help="限定产品 (codex | antigravity)"),
+    json_output: bool = typer.Option(False, "--json", help="以 JSON 格式输出结果"),
+) -> None:
+    """一键托管最近一条尚未在活跃队列中的活跃会话。"""
+    import json
+
+    cfg = JuicerConfig.load()
+    engine = JuicerEngine(cfg, dry_run=False)
+    watch = engine.quick_watch_latest_session(product=product)
+    if json_output:
+        if watch is None:
+            print(json.dumps({"ok": False, "reason": "暂无新的可托管会话"}, ensure_ascii=False))
+        else:
+            print(json.dumps({"ok": True, "watch": watch.model_dump(mode="json")}, ensure_ascii=False))
+        return
+    if watch is None:
+        console.print("[yellow]暂无新的可托管会话。[/yellow]")
+        return
+    console.print(
+        f"[green]✓ 已一键托管[/green] `{watch.watch_id}` | {watch.pool_id.value} | {watch.session_title}"
+    )
 
 
 @app.command("sidecar-install")

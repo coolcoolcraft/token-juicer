@@ -117,11 +117,13 @@ NSString *TJLoc(NSString *key) {
     dispatch_once(&onceToken, ^{
         zh = @{
             @"status.disconnected": @"未连接",
+            @"status.undetected": @"未识别",
             @"status.weekly_clamped": @"🔒 周耗尽钳位",
             @"status.low": @"偏低",
             @"status.reserve": @"保留线",
             @"status.not_started": @"未开窗",
             @"status.ok": @"充裕",
+            @"card.undetected_hint": @"未检测到客户端或实时额度，运行后自动同步",
             @"countdown.not_started": @"未开窗",
             @"countdown.soon": @"即将重置",
             @"watch.ready": @"就绪待续跑",
@@ -137,6 +139,8 @@ NSString *TJLoc(NSString *key) {
             @"watches.empty": @"暂无托管续跑会话（点下方打开管理台选择会话）",
             @"watches.run_tip": @"立即续跑",
             @"watches.pause_tip": @"暂停托管",
+            @"watches.quick_watch": @"⚡ 一键托管",
+            @"watches.quick_watch_tip": @"一键托管最近活跃会话",
             @"settings.display": @"状态栏显示",
             @"settings.display.bars_pct": @"图标 + 百分比",
             @"settings.display.bars_only": @"仅图标",
@@ -171,6 +175,10 @@ NSString *TJLoc(NSString *key) {
             @"msg.run_ok": @"立即续跑已执行",
             @"msg.run_fail": @"立即续跑失败",
             @"msg.paused_watch": @"已暂停该会话托管",
+            @"msg.quick_watching": @"正在托管最近活跃会话...",
+            @"msg.quick_watch_ok": @"已托管：%@",
+            @"msg.quick_watch_empty": @"暂无新的可托管会话",
+            @"msg.quick_watch_fail": @"一键托管失败",
             @"msg.no_juicer_open_release": @"未找到内置 juicer 命令，正在打开发布页",
             @"msg.downloading_update": @"正在下载并校验 v%@，请稍候...",
             @"msg.update_restarting": @"校验完成，正在替换为 v%@ 并重启...",
@@ -197,11 +205,13 @@ NSString *TJLoc(NSString *key) {
         };
         en = @{
             @"status.disconnected": @"Offline",
+            @"status.undetected": @"Not Detected",
             @"status.weekly_clamped": @"🔒 7d Depleted",
             @"status.low": @"Low",
             @"status.reserve": @"Reserve",
             @"status.not_started": @"Idle",
             @"status.ok": @"Healthy",
+            @"card.undetected_hint": @"Client or live quota not detected yet",
             @"countdown.not_started": @"Idle",
             @"countdown.soon": @"Resetting",
             @"watch.ready": @"Ready",
@@ -217,6 +227,8 @@ NSString *TJLoc(NSString *key) {
             @"watches.empty": @"No active watches (open Dashboard to add)",
             @"watches.run_tip": @"Resume now",
             @"watches.pause_tip": @"Pause watch",
+            @"watches.quick_watch": @"⚡ Quick Watch",
+            @"watches.quick_watch_tip": @"Watch latest active session in 1 click",
             @"settings.display": @"Menu Bar",
             @"settings.display.bars_pct": @"Icon + %",
             @"settings.display.bars_only": @"Icon Only",
@@ -251,6 +263,10 @@ NSString *TJLoc(NSString *key) {
             @"msg.run_ok": @"Resume triggered",
             @"msg.run_fail": @"Resume trigger failed",
             @"msg.paused_watch": @"Watch paused",
+            @"msg.quick_watching": @"Watching latest active session...",
+            @"msg.quick_watch_ok": @"Watching: %@",
+            @"msg.quick_watch_empty": @"No new active session to watch",
+            @"msg.quick_watch_fail": @"Quick watch failed",
             @"msg.no_juicer_open_release": @"juicer not found, opening Releases page",
             @"msg.downloading_update": @"Downloading & verifying v%@...",
             @"msg.update_restarting": @"Verified! Installing v%@ and restarting...",
@@ -310,6 +326,9 @@ NSString *TJLoc(NSString *key) {
 }
 
 - (nullable NSNumber *)effectiveFiveHourRemainingPct {
+    if ([self.source isEqualToString:@"local"]) {
+        return nil;
+    }
     if ([self isClampedByWeekly]) {
         return @(0.0);
     }
@@ -317,6 +336,9 @@ NSString *TJLoc(NSString *key) {
 }
 
 - (NSString *)statusLabel {
+    if ([self.source isEqualToString:@"local"]) {
+        return TJLoc(@"status.undetected");
+    }
     if (self.errorMessage && !self.fiveHourRemainingPct) {
         return TJLoc(@"status.disconnected");
     }
@@ -338,6 +360,9 @@ NSString *TJLoc(NSString *key) {
 }
 
 - (NSColor *)statusColor {
+    if ([self.source isEqualToString:@"local"]) {
+        return [NSColor secondaryLabelColor];
+    }
     if (self.errorMessage && !self.fiveHourRemainingPct) {
         return [NSColor secondaryLabelColor];
     }

@@ -992,7 +992,140 @@ NSArray<NSString *> *TJLoadVisiblePoolIds(void) {
     return allIds;
 }
 
+static NSString * _Nullable TJFindStandaloneJuicerBinary(void) {
+    NSString *bundleHelper = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/juicer"];
+    NSString *home = NSHomeDirectory();
+    return TJFirstExecutable(@[
+        bundleHelper ?: @"",
+        [home stringByAppendingPathComponent:@".local/bin/juicer"],
+        @"/opt/homebrew/bin/juicer",
+        @"/usr/local/bin/juicer",
+    ]);
+}
+
+static NSArray<TJPoolQuota *> * _Nullable TJProbeAllPoolsViaJuicerCLI(NSTimeInterval timeout) {
+    NSString *juicerBin = TJFindStandaloneJuicerBinary();
+    if (!juicerBin) return nil;
+
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:juicerBin];
+    task.arguments = @[@"status", @"--probe", @"--json"];
+    task.environment = TJEnrichedEnvironment();
+
+    NSPipe *stdoutPipe = [NSPipe pipe];
+    NSPipe *stderrPipe = [NSPipe pipe];
+    task.standardOutput = stdoutPipe;
+    task.standardError = stderrPipe;
+
+    if (![task launchAndReturnError:nil]) {
+        return nil;
+    }
+
+    __block NSData *outData = [NSData data];
+    dispatch_semaphore_t readSem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @try {
+            outData = [stdoutPipe.fileHandleForReading readDataToEndOfFile];
+        } @catch (NSException *ignored) {
+        }
+        dispatch_semaphore_signal(readSem);
+    });
+
+    dispatch_semaphore_t waitSem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [task waitUntilExit];
+        dispatch_semaphore_signal(waitSem);
+    });
+
+    dispatch_time_t waitUntil = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
+    BOOL timedOut = (dispatch_semaphore_wait(waitSem, waitUntil) != 0);
+    if (timedOut) {
+        TJTerminateTaskCleanly(task);
+    }
+    dispatch_semaphore_wait(readSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)));
+
+    @try {
+        [stdoutPipe.fileHandleForReading closeFile];
+        [stderrPipe.fileHandleForReading closeFile];
+    } @catch (NSException *ignored) {
+    }
+
+    if (timedOut || task.terminationStatus != 0 || outData.length == 0) {
+        return nil;
+    }
+
+    id rootObj = [NSJSONSerialization JSONObjectWithData:outData options:0 error:nil];
+    if (![rootObj isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *root = (NSDictionary *)rootObj;
+    NSArray *pools = [root[@"pools"] isKindOfClass:[NSArray class]] ? root[@"pools"] : nil;
+    if (!pools || pools.count == 0) return nil;
+
+    NSMutableDictionary<NSString *, TJPoolQuota *> *byId = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *fallbackOrder = [NSMutableArray array];
+    BOOL hasValidValue = NO;
+
+    for (id item in pools) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *p = (NSDictionary *)item;
+        NSString *poolId = [p[@"pool_id"] isKindOfClass:[NSString class]] ? p[@"pool_id"] : nil;
+        if (poolId.length == 0) continue;
+
+        TJPoolQuota *q = [TJPoolQuota placeholderForPoolId:poolId];
+        BOOL isKnownPool = ([poolId isEqualToString:@"codex_5h"] ||
+                            [poolId isEqualToString:@"antigravity_gemini"] ||
+                            [poolId isEqualToString:@"antigravity_3p"]);
+        if (!isKnownPool && [p[@"display_name"] isKindOfClass:[NSString class]]) {
+            NSString *disp = [(NSString *)p[@"display_name"] componentsSeparatedByString:@" ("].firstObject;
+            if (disp.length > 0) {
+                q.displayName = disp;
+                q.shortLabel = [[disp substringToIndex:MIN(2, disp.length)] uppercaseString];
+            }
+        }
+        if ([p[@"probe_source"] isKindOfClass:[NSString class]] && [(NSString *)p[@"probe_source"] length] > 0) {
+            q.source = p[@"probe_source"];
+        } else {
+            q.source = @"juicer_cli";
+        }
+        q.fiveHourRemainingPct = TJDoubleFrom(p[@"window_remaining_pct"]);
+        q.weeklyRemainingPct = TJDoubleFrom(p[@"weekly_remaining_pct"]);
+        if ([p[@"clamped_by_weekly"] respondsToSelector:@selector(boolValue)] &&
+            [p[@"clamped_by_weekly"] boolValue] && !q.weeklyRemainingPct) {
+            q.weeklyRemainingPct = @(0.0);
+        }
+        q.fiveHourResetAt = TJParseDateHint(p[@"window_reset_at"]);
+        q.weeklyResetAt = TJParseDateHint(p[@"weekly_reset_at"]);
+        if (q.fiveHourRemainingPct != nil || q.weeklyRemainingPct != nil) {
+            hasValidValue = YES;
+        }
+        byId[poolId] = q;
+        [fallbackOrder addObject:poolId];
+    }
+
+    if (!hasValidValue || byId.count == 0) return nil;
+
+    NSArray *visiblePools = [root[@"visible_pools"] isKindOfClass:[NSArray class]] ? root[@"visible_pools"] : nil;
+    NSArray *order = (visiblePools.count > 0) ? visiblePools : fallbackOrder;
+    NSMutableArray<TJPoolQuota *> *out = [NSMutableArray array];
+    for (id rawPid in order) {
+        if (![rawPid isKindOfClass:[NSString class]]) continue;
+        TJPoolQuota *q = byId[(NSString *)rawPid];
+        if (q) [out addObject:q];
+    }
+    if (out.count == 0) {
+        for (NSString *pid in fallbackOrder) {
+            TJPoolQuota *q = byId[pid];
+            if (q) [out addObject:q];
+        }
+    }
+    return out.count > 0 ? out : nil;
+}
+
 NSArray<TJPoolQuota *> *TJProbeAllPools(void) {
+    NSArray<TJPoolQuota *> *cliPools = TJProbeAllPoolsViaJuicerCLI(15.0);
+    if (cliPools.count > 0) {
+        return cliPools;
+    }
+
     NSArray<NSString *> *visibleIds = TJLoadVisiblePoolIds();
     BOOL needCodex = [visibleIds containsObject:@"codex_5h"];
     BOOL needAgy = [visibleIds containsObject:@"antigravity_gemini"] || [visibleIds containsObject:@"antigravity_3p"];
@@ -1061,7 +1194,7 @@ NSArray<TJWatchSummary *> *TJLoadActiveWatches(void) {
     }
     const char *sql =
         "SELECT watch_id, pool_id, session_title, status, wait_until, resume_count, max_resumes "
-        "FROM session_watches WHERE status IN ('waiting_reset', 'running') "
+        "FROM session_watches WHERE status IN ('waiting_reset', 'observing', 'needs_attention', 'running') "
         "ORDER BY updated_at DESC LIMIT 3";
     sqlite3_stmt *stmt = NULL;
     NSMutableArray<TJWatchSummary *> *items = [NSMutableArray array];

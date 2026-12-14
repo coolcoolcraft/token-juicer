@@ -150,3 +150,29 @@ def find_codex_ssh_host(
         if h.hostname == target_hostname:
             return h
     return None
+
+
+def find_antigravity_ssh_host(
+    target_hostname: str, app_storage_path: Optional[Path] = None
+) -> Optional[SSHHostConfig]:
+    """Look up a configured Antigravity SSH host by hostname."""
+    for h in discover_antigravity_ssh_hosts(app_storage_path=app_storage_path):
+        if h.hostname == target_hostname:
+            return h
+    return None
+
+
+def resolve_ssh_host(
+    target_hostname: str, provider: Optional[str] = None
+) -> SSHHostConfig:
+    """Resolve an SSHHostConfig by hostname, preferring the provider's config source."""
+    prov = (provider or "").strip().lower()
+    if "antigravity" in prov or "agy" in prov:
+        lookups = (find_antigravity_ssh_host, find_codex_ssh_host)
+    else:
+        lookups = (find_codex_ssh_host, find_antigravity_ssh_host)
+    for lookup in lookups:
+        found = lookup(target_hostname)
+        if found is not None:
+            return found
+    return SSHHostConfig(hostname=target_hostname, display_name=target_hostname)

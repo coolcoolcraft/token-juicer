@@ -1061,9 +1061,11 @@ def build_usage_report(
 
     lang = config.effective_language()
     pools_by_id = {p.pool_id: p for p in db.list_pools()}
+    codex_fee, codex_bday = config.get_provider_billing("codex")
+    agy_fee, agy_bday = config.get_provider_billing("antigravity")
     cycles = {
-        "codex": compute_billing_cycle(ts_now, config.codex_billing_day, lang=lang),
-        "antigravity": compute_billing_cycle(ts_now, config.antigravity_billing_day, lang=lang),
+        "codex": compute_billing_cycle(ts_now, codex_bday, lang=lang),
+        "antigravity": compute_billing_cycle(ts_now, agy_bday, lang=lang),
     }
 
     pool_provider_map = {
@@ -1103,8 +1105,8 @@ def build_usage_report(
         }
 
     provider_meta = (
-        ("codex", "Codex (OpenAI)", config.codex_monthly_fee_usd, config.codex_billing_day),
-        ("antigravity", "Antigravity (Google)", config.antigravity_monthly_fee_usd, config.antigravity_billing_day),
+        ("codex", "Codex (OpenAI)", codex_fee, codex_bday),
+        ("antigravity", "Antigravity (Google)", agy_fee, agy_bday),
     )
     providers_out: dict[str, Any] = {}
     for provider_id, display_name, fee_usd, bday in provider_meta:

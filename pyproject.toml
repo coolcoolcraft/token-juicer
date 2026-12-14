@@ -1,6 +1,6 @@
 [project]
 name = "token-juicer"
-version = "0.3.1"
+version = "0.4.0"
 description = "TokenJuicer: Local quota monitor and autonomous session resume scheduler for mainstream AI subscriptions (Codex, Antigravity, and more)."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -40,3 +40,6 @@ packages = ["src/token_juicer"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:Warning",
+]

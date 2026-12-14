@@ -91,6 +91,27 @@ _POOL_CARD_META: dict[PoolId, tuple[str, str]] = {
     PoolId.ANTIGRAVITY_3P: ("Antigravity Claude/GPT", "Google"),
 }
 
+
+def _pool_card_meta(
+    pool_id: PoolId, config: Optional[JuicerConfig] = None
+) -> tuple[str, str]:
+    """Return (title, subtitle) for a pool, deriving from PoolSpec for new pools."""
+    if pool_id in _POOL_CARD_META:
+        return _POOL_CARD_META[pool_id]
+    cfg = config or JuicerConfig()
+    try:
+        spec = cfg.get_pool_spec(pool_id)
+    except Exception:
+        spec = None
+    if spec is not None:
+        title = spec.display_name.split(" (")[0].strip() or (
+            pool_id.value if hasattr(pool_id, "value") else str(pool_id)
+        )
+        subtitle = (spec.provider or "").strip().title()
+        return (title, subtitle)
+    pid_str = pool_id.value if hasattr(pool_id, "value") else str(pool_id)
+    return (pid_str, "")
+
 _WATCH_STATUS_KEYS: dict[str, str] = {
     "waiting_reset": "tray.watch.waiting_reset",
     "observing": "tray.watch.observing",
@@ -120,6 +141,8 @@ class TrayController:
         self.dry_run = dry_run
         self._web_starter = web_starter
         self.keep_awake = False
+        self._manual_keep_awake = False
+        self._auto_keep_awake = False
         self.auto_start = self.platform.is_startup_enabled()
         self._web_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -169,6 +192,7 @@ class TrayController:
                 self.config.antigravity_monthly_fee_usd = fresh_cfg.antigravity_monthly_fee_usd
                 self.config.antigravity_billing_day = fresh_cfg.antigravity_billing_day
                 self.config.language = fresh_cfg.language
+                self.config.auto_keep_awake_while_watching = fresh_cfg.auto_keep_awake_while_watching
             except Exception:
                 pass
         lang = self.config.effective_language()
@@ -192,31 +216,31 @@ class TrayController:
 
         for ev in evals:
             p = pools.get(ev.pool_id)
-            title, subtitle = _POOL_CARD_META.get(
-                ev.pool_id,
-                (p.display_name.split(" (")[0] if p else ev.pool_id.value, ""),
-            )
-            eff_5h = 0.0 if ev.clamped_by_weekly else float(ev.window_remaining_pct)
-            pcts.append(eff_5h)
-
+            title, subtitle = _pool_card_meta(ev.pool_id, self.config)
             is_local = ev.probe_source == "local"
-            if ev.clamped_by_weekly:
-                st_label, st_level = t("tray.status.clamped", lang), "stop"
-            elif eff_5h <= 0.0:
-                st_label, st_level = t("tray.status.exhausted", lang), "stop"
-            elif eff_5h <= 25.0:
-                st_label, st_level = t("tray.status.low", lang), "warn"
-            else:
-                st_label, st_level = t("tray.status.ok", lang), "ok"
+            eff_5h = 0.0 if ev.clamped_by_weekly else float(ev.window_remaining_pct)
 
-            wk_str = (
-                f" / 7d:{ev.weekly_remaining_pct:.0f}%"
-                if ev.weekly_remaining_pct is not None
-                else ""
-            )
-            est_tag = t("tray.tag.estimate", lang) if is_local else ""
-            clamp = t("tray.tag.clamped", lang) if ev.clamped_by_weekly else ""
-            lines.append(f"{title}: 5h {eff_5h:.0f}%{wk_str}{est_tag}{clamp}")
+            if is_local:
+                st_label, st_level = t("tray.status.undetected", lang), "muted"
+                lines.append(f"{title}: {st_label}")
+            else:
+                pcts.append(eff_5h)
+                if ev.clamped_by_weekly:
+                    st_label, st_level = t("tray.status.clamped", lang), "stop"
+                elif eff_5h <= 0.0:
+                    st_label, st_level = t("tray.status.exhausted", lang), "stop"
+                elif eff_5h <= 25.0:
+                    st_label, st_level = t("tray.status.low", lang), "warn"
+                else:
+                    st_label, st_level = t("tray.status.ok", lang), "ok"
+
+                wk_str = (
+                    f" / 7d:{ev.weekly_remaining_pct:.0f}%"
+                    if ev.weekly_remaining_pct is not None
+                    else ""
+                )
+                clamp = t("tray.tag.clamped", lang) if ev.clamped_by_weekly else ""
+                lines.append(f"{title}: 5h {eff_5h:.0f}%{wk_str}{clamp}")
 
             p_usage = usage_pools.get(ev.pool_id.value)
             prov_key = p_usage.get("provider") if isinstance(p_usage, dict) else None
@@ -235,17 +259,20 @@ class TrayController:
                     "is_local_estimate": is_local,
                     "status_label": st_label,
                     "status_level": st_level,
-                    "five_pct": eff_5h,
-                    "five_reset": _fmt_countdown(ev.seconds_to_window_reset, five_hour=True, lang=lang),
-                    "week_pct": ev.weekly_remaining_pct,
-                    "week_reset": _fmt_countdown(ev.seconds_to_weekly_reset, five_hour=False, lang=lang),
-                    "clamped": ev.clamped_by_weekly,
+                    "five_pct": None if is_local else eff_5h,
+                    "five_reset": None if is_local else _fmt_countdown(ev.seconds_to_window_reset, five_hour=True, lang=lang),
+                    "week_pct": None if is_local else ev.weekly_remaining_pct,
+                    "week_reset": None if is_local else _fmt_countdown(ev.seconds_to_weekly_reset, five_hour=False, lang=lang),
+                    "clamped": False if is_local else ev.clamped_by_weekly,
                     "usage_line": usage_line,
                 }
             )
 
         active_watches: list[dict[str, Any]] = []
+        has_auto_awake_watch = False
         for w in self.engine.db.list_watches(limit=20):
+            if w.status in (WatchStatus.WAITING_RESET, WatchStatus.OBSERVING, WatchStatus.RUNNING):
+                has_auto_awake_watch = True
             st_key = _WATCH_STATUS_KEYS.get(w.status.value)
             if not st_key:
                 continue
@@ -262,6 +289,16 @@ class TrayController:
                     "display_line": f"[{st_label_w}] {short_title}",
                 }
             )
+
+        if self.config.auto_keep_awake_while_watching and has_auto_awake_watch:
+            if not self.keep_awake:
+                if self.platform.start_keep_awake():
+                    self.keep_awake = True
+                    self._auto_keep_awake = True
+        elif self._auto_keep_awake and not self._manual_keep_awake:
+            self.platform.stop_keep_awake()
+            self.keep_awake = False
+            self._auto_keep_awake = False
 
         self._pool_lines = lines or [t("tray.no_pools", lang)]
         self._last_avg_pct = (sum(pcts) / len(pcts)) if pcts else None
@@ -326,9 +363,13 @@ class TrayController:
         if target:
             ok = self.platform.start_keep_awake()
             self.keep_awake = ok
+            self._manual_keep_awake = ok
+            self._auto_keep_awake = False
         else:
             self.platform.stop_keep_awake()
             self.keep_awake = False
+            self._manual_keep_awake = False
+            self._auto_keep_awake = False
         return self.keep_awake
 
     def toggle_auto_start(self, enabled: Optional[bool] = None) -> bool:
@@ -356,6 +397,21 @@ class TrayController:
                 msg = t("tray.msg.paused", lang, title=w.session_title[:20])
             else:
                 msg = t("tray.msg.watch_not_found", lang)
+            return self._build_snapshot_locked(action_message=msg)
+
+    def quick_watch_latest(self, product: Optional[str] = None) -> dict[str, Any]:
+        with self._lock:
+            lang = self.config.effective_language()
+            watch = self.engine.quick_watch_latest_session(product=product)
+            if watch is not None:
+                title = (
+                    watch.session_title[:20] + "…"
+                    if len(watch.session_title) > 20
+                    else watch.session_title
+                )
+                msg = t("tray.msg.quick_watch_ok", lang, title=title)
+            else:
+                msg = t("tray.msg.quick_watch_empty", lang)
             return self._build_snapshot_locked(action_message=msg)
 
     def check_updates(self, force: bool = True) -> dict:
@@ -443,6 +499,8 @@ class TrayController:
         if self.keep_awake:
             self.platform.stop_keep_awake()
             self.keep_awake = False
+        self._manual_keep_awake = False
+        self._auto_keep_awake = False
 
 
 def _render_juice_icon(avg_pct: Optional[float] = None, size: int = 64):
@@ -655,6 +713,7 @@ def run_tray(
         items.extend(
             [
                 pystray.MenuItem(t("tray.menu.refresh", lang), _async(_on_refresh)),
+                pystray.MenuItem(t("tray.menu.quick_watch", lang), _async(_on_quick_watch)),
                 pystray.MenuItem(t("tray.menu.watch_tick", lang), _async(_on_watch_tick)),
                 pystray.MenuItem(
                     t("tray.menu.keep_awake", lang),
@@ -705,6 +764,11 @@ def run_tray(
         _notify_watch_actions(actions)
         _sync_icon_ui()
         return controller.get_popover_snapshot()
+
+    def _on_quick_watch(_icon=None, _item=None) -> dict[str, Any]:
+        snap = controller.quick_watch_latest()
+        _sync_icon_ui()
+        return snap
 
     def _on_run_watch_now(watch_id: str) -> dict[str, Any]:
         actions = controller.run_watch_tick(watch_id=watch_id)
@@ -826,6 +890,7 @@ def run_tray(
             on_refresh=lambda: _on_refresh(),
             on_open_web=controller.open_dashboard,
             on_run_tick=lambda: _on_watch_tick(),
+            on_quick_watch=lambda: _on_quick_watch(),
             on_run_watch_now=_on_run_watch_now,
             on_pause_watch=_on_pause_watch,
             on_toggle_awake=lambda val: (controller.toggle_keep_awake(val), _sync_icon_ui())[0],

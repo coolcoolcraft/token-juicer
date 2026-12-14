@@ -317,6 +317,52 @@ class JuicerEngine:
         )
         return watch
 
+    def quick_watch_latest_session(
+        self,
+        product: Optional[str] = None,
+        now: Optional[datetime] = None,
+    ) -> Optional[SessionWatch]:
+        """Quickly watch the most recent unwatched active session with safe defaults."""
+        from token_juicer.sessions import list_external_sessions, list_product_sessions
+
+        prod = (product or "").strip().lower() or None
+        if prod:
+            candidates = list_product_sessions(prod, limit=10).get("sessions") or []
+        else:
+            candidates = list_external_sessions(limit=10)
+
+        active_statuses = (
+            WatchStatus.WAITING_RESET,
+            WatchStatus.OBSERVING,
+            WatchStatus.RUNNING,
+        )
+        active_keys = {
+            (w.session_id, w.ssh_host or "")
+            for w in self.db.list_watches(limit=200)
+            if w.status in active_statuses
+        }
+
+        chosen = next(
+            (s for s in candidates if (s.session_id, s.ssh_host or "") not in active_keys),
+            None,
+        )
+        if chosen is None:
+            return None
+
+        return self.create_session_watch(
+            pool_id=chosen.pool_id,
+            provider=chosen.provider,
+            session_id=chosen.session_id,
+            session_title=chosen.title,
+            cwd=chosen.cwd,
+            min_remaining_pct=15.0,
+            min_weekly_remaining_pct=1.0,
+            wait_for_next_reset=False,
+            ssh_host=chosen.ssh_host,
+            mode=WatchMode.SINGLE,
+            now=now,
+        )
+
     def check_watches(
         self,
         now: Optional[datetime] = None,

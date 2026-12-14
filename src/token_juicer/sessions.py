@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 from datetime import datetime
@@ -26,6 +27,7 @@ from token_juicer.ssh_remote import (
     build_ssh_cmd,
     discover_antigravity_ssh_hosts,
     discover_codex_ssh_hosts,
+    resolve_ssh_host,
 )
 
 _UUID_RE = re.compile(
@@ -316,31 +318,19 @@ def list_antigravity_brain_sessions(
     return [item for _, item in entries[:limit]]
 
 
-def extract_antigravity_transcript_context(
-    session_id: str,
-    brain_dir: Optional[Path] = None,
+def parse_antigravity_transcript_details(
+    tail_text: str,
     max_turns: int = 6,
     max_chars: int = 4000,
-) -> str:
-    """Extract the most recent user/assistant turns from a local Antigravity Desktop transcript."""
-    if not session_id or not _UUID_RE.fullmatch(session_id.strip()):
-        return ""
-    root = brain_dir or (Path.home() / ".gemini" / "antigravity" / "brain")
-    transcript = root / session_id.strip() / ".system_generated" / "logs" / "transcript.jsonl"
-    if not transcript.is_file():
-        return ""
-
+    now: Optional[datetime] = None,
+) -> tuple[str, Optional[datetime]]:
+    """Parse raw tail text from an Antigravity Desktop transcript.jsonl into (recent_turns, last_user_at)."""
+    if not tail_text:
+        return "", None
+    ts_now = now or datetime.now().astimezone()
     req_re = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
     turns: list[str] = []
-    try:
-        size = transcript.stat().st_size
-        with transcript.open("rb") as fh:
-            if size > 131072:
-                fh.seek(size - 131072)
-                fh.readline()
-            tail_text = fh.read().decode("utf-8", errors="ignore")
-    except OSError:
-        return ""
+    last_user_at: Optional[datetime] = None
 
     for raw_line in tail_text.splitlines():
         line = raw_line.strip()
@@ -350,6 +340,8 @@ def extract_antigravity_transcript_context(
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(obj, dict):
+            continue
         role = str(obj.get("role") or obj.get("author") or "").lower()
         obj_type = str(obj.get("type") or "").upper()
         raw_content = obj.get("content")
@@ -358,11 +350,19 @@ def extract_antigravity_transcript_context(
         content = str(raw_content or "").strip()
         if not content:
             continue
+
+        is_user_msg = False
         m = req_re.search(content)
         if m:
             req = " ".join(m.group(1).split())
             if req:
                 turns.append(f"用户: {req[:600]}")
+            is_user_msg = True
+        elif obj_type == "USER_INPUT":
+            cleaned = " ".join(content.split())
+            if cleaned and "<CONTEXT_SUMMARY>" not in cleaned:
+                turns.append(f"用户: {cleaned[:600]}")
+                is_user_msg = True
         elif obj_type == "PLANNER_RESPONSE" or role in ("assistant", "model"):
             cleaned = " ".join(content.split())
             if cleaned and not cleaned.startswith("{"):
@@ -371,11 +371,157 @@ def extract_antigravity_transcript_context(
             cleaned = " ".join(content.split())
             if cleaned and "<CONTEXT_SUMMARY>" not in cleaned:
                 turns.append(f"用户: {cleaned[:600]}")
+                is_user_msg = True
+
+        if is_user_msg:
+            raw_ts = (
+                obj.get("created_at")
+                or obj.get("createdAt")
+                or obj.get("timestamp")
+                or obj.get("updated_at")
+                or obj.get("updatedAt")
+                or obj.get("ts")
+            )
+            if raw_ts is not None:
+                parsed_ts = parse_reset_hint(raw_ts, ts_now)
+                if parsed_ts is not None:
+                    last_user_at = parsed_ts
 
     if not turns:
-        return ""
+        return "", last_user_at
     snippet = "\n".join(turns[-max_turns:])
-    return snippet[-max_chars:]
+    return snippet[-max_chars:], last_user_at
+
+
+def parse_antigravity_transcript_tail(
+    tail_text: str,
+    max_turns: int = 6,
+    max_chars: int = 4000,
+) -> str:
+    """Parse raw tail text from an Antigravity Desktop transcript.jsonl into recent turns."""
+    snippet, _ = parse_antigravity_transcript_details(
+        tail_text, max_turns=max_turns, max_chars=max_chars
+    )
+    return snippet
+
+
+def extract_antigravity_transcript_details(
+    session_id: str,
+    brain_dir: Optional[Path] = None,
+    max_turns: int = 6,
+    max_chars: int = 4000,
+) -> tuple[str, Optional[datetime]]:
+    """Extract (recent_turns, last_user_at) from a local Antigravity Desktop transcript."""
+    if not session_id or not _UUID_RE.fullmatch(session_id.strip()):
+        return "", None
+    root = brain_dir or (Path.home() / ".gemini" / "antigravity" / "brain")
+    transcript = root / session_id.strip() / ".system_generated" / "logs" / "transcript.jsonl"
+    if not transcript.is_file():
+        return "", None
+
+    try:
+        size = transcript.stat().st_size
+        with transcript.open("rb") as fh:
+            if size > 131072:
+                fh.seek(size - 131072)
+                fh.readline()
+            tail_text = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return "", None
+
+    return parse_antigravity_transcript_details(
+        tail_text, max_turns=max_turns, max_chars=max_chars
+    )
+
+
+def extract_antigravity_transcript_context(
+    session_id: str,
+    brain_dir: Optional[Path] = None,
+    max_turns: int = 6,
+    max_chars: int = 4000,
+) -> str:
+    """Extract the most recent user/assistant turns from a local Antigravity Desktop transcript."""
+    recent_turns, _ = extract_antigravity_transcript_details(
+        session_id, brain_dir=brain_dir, max_turns=max_turns, max_chars=max_chars
+    )
+    return recent_turns
+
+
+def fetch_remote_antigravity_transcript_details(
+    ssh_host: str,
+    session_id: str,
+    max_bytes: int = 131072,
+    max_turns: int = 6,
+    max_chars: int = 4000,
+    timeout: int = 8,
+) -> tuple[str, Optional[float], Optional[datetime]]:
+    """Fetch and parse the tail of a remote Antigravity transcript.jsonl over SSH."""
+    sid = (session_id or "").strip()
+    if not sid or not _UUID_RE.fullmatch(sid):
+        return "", None, None
+    host = resolve_ssh_host(ssh_host, provider="antigravity")
+    py_script = (
+        "import json, os, time; "
+        f"p = os.path.expanduser('~/.gemini/antigravity/brain/{sid}/.system_generated/logs/transcript.jsonl'); "
+        "out = {'tail': '', 'age_seconds': None}; "
+        "\nif os.path.isfile(p):\n"
+        "  st = os.stat(p)\n"
+        "  out['age_seconds'] = max(0.0, time.time() - st.st_mtime)\n"
+        "  with open(p, 'rb') as fh:\n"
+        f"    if st.st_size > {int(max_bytes)}:\n"
+        f"      fh.seek(st.st_size - {int(max_bytes)})\n"
+        "      fh.readline()\n"
+        "    out['tail'] = fh.read().decode('utf-8', errors='ignore')\n"
+        "print(json.dumps(out, ensure_ascii=False))"
+    )
+    remote_cmd = f"python3 -c {shlex.quote(py_script)}"
+    try:
+        proc = run_subprocess(
+            build_ssh_cmd(host, remote_cmd),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "", None, None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return "", None, None
+    try:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except json.JSONDecodeError:
+        return "", None, None
+    if not isinstance(data, dict):
+        return "", None, None
+    tail = str(data.get("tail") or "")
+    age_raw = data.get("age_seconds")
+    age_seconds: Optional[float] = None
+    if isinstance(age_raw, (int, float)):
+        age_seconds = max(0.0, float(age_raw))
+    recent_turns, last_user_at = parse_antigravity_transcript_details(
+        tail, max_turns=max_turns, max_chars=max_chars
+    )
+    return recent_turns, age_seconds, last_user_at
+
+
+def fetch_remote_antigravity_transcript_tail(
+    ssh_host: str,
+    session_id: str,
+    max_bytes: int = 131072,
+    max_turns: int = 6,
+    max_chars: int = 4000,
+    timeout: int = 8,
+) -> tuple[str, Optional[float]]:
+    """Fetch and parse the tail of a remote Antigravity transcript.jsonl over SSH."""
+    recent_turns, age_seconds, _ = fetch_remote_antigravity_transcript_details(
+        ssh_host,
+        session_id,
+        max_bytes=max_bytes,
+        max_turns=max_turns,
+        max_chars=max_chars,
+        timeout=timeout,
+    )
+    return recent_turns, age_seconds
 
 
 def list_antigravity_summaries_sessions(

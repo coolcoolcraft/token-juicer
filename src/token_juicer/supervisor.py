@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from typing import Callable, Optional
 
 from token_juicer.config import JuicerConfig
 from token_juicer.rpc_utils import run_subprocess
+from token_juicer.ssh_remote import build_ssh_cmd, resolve_ssh_host
 from token_juicer.models import (
     GoalItem,
     PoolEvaluation,
@@ -142,7 +144,46 @@ def _quota_gate_reason(
     return None
 
 
-def _run_verify_cmd(cwd: Optional[str], verify_cmd: str) -> tuple[bool, str]:
+_SSH_TRANSPORT_ERROR_MARKERS = (
+    "connection timed out",
+    "permission denied",
+    "could not resolve hostname",
+    "connection refused",
+    "no route to host",
+    "operation timed out",
+    "host key verification failed",
+)
+
+
+def _run_verify_cmd(
+    cwd: Optional[str],
+    verify_cmd: str,
+    ssh_host: Optional[str] = None,
+    provider: Optional[str] = None,
+) -> tuple[bool, str]:
+    if ssh_host:
+        remote_cmd = f"cd {shlex.quote(cwd)} && {verify_cmd}" if cwd else verify_cmd
+        host = resolve_ssh_host(ssh_host, provider=provider)
+        try:
+            proc = run_subprocess(
+                build_ssh_cmd(host, remote_cmd, connect_timeout=8),
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except OSError:
+            return True, ""
+        except subprocess.TimeoutExpired as exc:
+            return False, str(exc)[:400]
+        stderr_low = (proc.stderr or "").lower()
+        if proc.returncode == 255 and any(
+            marker in stderr_low for marker in _SSH_TRANSPORT_ERROR_MARKERS
+        ):
+            return True, ""
+        out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        return proc.returncode == 0, out[-1200:]
+
     if not cwd:
         return True, ""
     cwd_path = Path(cwd)
@@ -164,7 +205,30 @@ def _run_verify_cmd(cwd: Optional[str], verify_cmd: str) -> tuple[bool, str]:
         return False, str(exc)[:400]
 
 
-def _git_diff_stat(cwd: Optional[str]) -> str:
+def _git_diff_stat(
+    cwd: Optional[str],
+    ssh_host: Optional[str] = None,
+    provider: Optional[str] = None,
+) -> str:
+    if ssh_host:
+        if not cwd:
+            return ""
+        host = resolve_ssh_host(ssh_host, provider=provider)
+        remote_cmd = f"git -C {shlex.quote(cwd)} diff --stat"
+        try:
+            proc = run_subprocess(
+                build_ssh_cmd(host, remote_cmd, connect_timeout=4),
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()[-600:]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return ""
+
     if not cwd:
         return ""
     cwd_path = Path(cwd)
@@ -325,8 +389,13 @@ def evaluate_watch_step(
         )
 
     # L1 Objective verification command if configured
-    if watch.verify_cmd and not watch.ssh_host:
-        passed, out = _run_verify_cmd(watch.cwd, watch.verify_cmd)
+    if watch.verify_cmd:
+        passed, out = _run_verify_cmd(
+            watch.cwd,
+            watch.verify_cmd,
+            ssh_host=watch.ssh_host,
+            provider=watch.provider,
+        )
         if not passed:
             fix_prompt = (
                 f"验证命令 `{watch.verify_cmd}` 未通过，请排查并修复以下错误后继续完成剩余目标：\n\n"
@@ -348,7 +417,7 @@ def evaluate_watch_step(
             turn_hash_seen=snapshot.last_turn_hash,
         )
 
-    diff_stat = _git_diff_stat(watch.cwd) if not watch.ssh_host else ""
+    diff_stat = _git_diff_stat(watch.cwd, ssh_host=watch.ssh_host, provider=watch.provider)
     goal_lines = (
         "\n".join(
             f"- [{'x' if g.done else ' '}] {g.text}" for g in watch.goal_items

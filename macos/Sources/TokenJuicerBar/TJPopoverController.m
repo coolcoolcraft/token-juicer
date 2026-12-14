@@ -276,16 +276,30 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     self.weekTitleLabel.stringValue = TJLoc(@"card.win_7d");
     self.titleLabel.stringValue = quota.displayName ?: @"";
     self.subtitleLabel.stringValue = quota.subtitle ?: @"";
-    self.sourcePill.stringValue = [NSString stringWithFormat:@" %@ ", [TJPoolCardView shortSourceLabel:quota.source]];
+
+    BOOL isLocalEst = [quota.source isEqualToString:@"local"];
+    self.sourcePill.hidden = isLocalEst;
+    if (!isLocalEst) {
+        self.sourcePill.stringValue = [NSString stringWithFormat:@" %@ ", [TJPoolCardView shortSourceLabel:quota.source]];
+    }
 
     NSColor *stColor = [quota statusColor];
     self.statusPill.stringValue = [NSString stringWithFormat:@" %@ ", [quota statusLabel]];
     self.statusPill.textColor = stColor;
     self.statusPill.layer.backgroundColor = [stColor colorWithAlphaComponent:0.15].CGColor;
 
+    if (isLocalEst) {
+        self.metersContainer.hidden = YES;
+        self.errorLabel.hidden = NO;
+        self.errorLabel.textColor = [NSColor secondaryLabelColor];
+        self.errorLabel.stringValue = TJLoc(@"card.undetected_hint");
+        return;
+    }
+
     if (quota.errorMessage && !quota.fiveHourRemainingPct) {
         self.metersContainer.hidden = YES;
         self.errorLabel.hidden = NO;
+        self.errorLabel.textColor = [NSColor systemOrangeColor];
         self.errorLabel.stringValue = quota.errorMessage;
         return;
     }
@@ -315,6 +329,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
 @property (nonatomic, strong) NSButton *refreshBtn;
 @property (nonatomic, strong) NSArray<TJPoolCardView *> *cards;
 @property (nonatomic, strong) NSTextField *watchHeaderLabel;
+@property (nonatomic, strong) NSButton *quickWatchBtn;
 @property (nonatomic, strong) NSStackView *watchesStack;
 @property (nonatomic, strong) NSTextField *actionBanner;
 @property (nonatomic, strong) NSTextField *displayRowLabel;
@@ -413,6 +428,11 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     watchBox.layer.backgroundColor = [[NSColor controlBackgroundColor] colorWithAlphaComponent:0.45].CGColor;
 
     _watchHeaderLabel = TJMakeLabel(TJLoc(@"watches.title"), 11.0, NSFontWeightSemibold, [NSColor labelColor]);
+    _quickWatchBtn = [NSButton buttonWithTitle:TJLoc(@"watches.quick_watch") target:self action:@selector(onQuickWatch:)];
+    _quickWatchBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    _quickWatchBtn.controlSize = NSControlSizeMini;
+    _quickWatchBtn.bezelStyle = NSBezelStyleRounded;
+    _quickWatchBtn.toolTip = TJLoc(@"watches.quick_watch_tip");
     _watchesStack = [[NSStackView alloc] init];
     _watchesStack.translatesAutoresizingMaskIntoConstraints = NO;
     _watchesStack.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -420,12 +440,15 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     _watchesStack.spacing = 4.0;
 
     [watchBox addSubview:_watchHeaderLabel];
+    [watchBox addSubview:_quickWatchBtn];
     [watchBox addSubview:_watchesStack];
     [NSLayoutConstraint activateConstraints:@[
         [_watchHeaderLabel.topAnchor constraintEqualToAnchor:watchBox.topAnchor constant:7],
         [_watchHeaderLabel.leadingAnchor constraintEqualToAnchor:watchBox.leadingAnchor constant:9],
-        [_watchHeaderLabel.trailingAnchor constraintEqualToAnchor:watchBox.trailingAnchor constant:-9],
-        [_watchesStack.topAnchor constraintEqualToAnchor:_watchHeaderLabel.bottomAnchor constant:4],
+        [_quickWatchBtn.centerYAnchor constraintEqualToAnchor:_watchHeaderLabel.centerYAnchor],
+        [_quickWatchBtn.trailingAnchor constraintEqualToAnchor:watchBox.trailingAnchor constant:-9],
+        [_watchHeaderLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_quickWatchBtn.leadingAnchor constant:-6],
+        [_watchesStack.topAnchor constraintEqualToAnchor:_watchHeaderLabel.bottomAnchor constant:5],
         [_watchesStack.leadingAnchor constraintEqualToAnchor:watchBox.leadingAnchor constant:9],
         [_watchesStack.trailingAnchor constraintEqualToAnchor:watchBox.trailingAnchor constant:-9],
         [_watchesStack.bottomAnchor constraintEqualToAnchor:watchBox.bottomAnchor constant:-7],
@@ -565,6 +588,8 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
 - (void)reapplyLocalizedStaticChrome {
     self.refreshBtn.toolTip = TJLoc(@"header.refresh_tip");
     self.watchHeaderLabel.stringValue = TJLoc(@"watches.title");
+    self.quickWatchBtn.title = TJLoc(@"watches.quick_watch");
+    self.quickWatchBtn.toolTip = TJLoc(@"watches.quick_watch_tip");
     self.displayRowLabel.stringValue = TJLoc(@"settings.display");
     self.intervalRowLabel.stringValue = TJLoc(@"settings.refresh");
     self.languageRowLabel.stringValue = TJLoc(@"settings.language");
@@ -722,6 +747,7 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
 - (void)onLaunchSwitchChanged:(id)sender { [self.delegate popoverDidToggleLaunchAtLogin:(self.launchSwitch.state == NSControlStateValueOn)]; }
 - (void)onOpenWeb:(id)sender { [self.delegate popoverDidRequestOpenWeb]; }
 - (void)onRunTick:(id)sender { [self.delegate popoverDidRequestRunTick]; }
+- (void)onQuickWatch:(id)sender { [self.delegate popoverDidRequestQuickWatch]; }
 - (void)onRunWatchNow:(NSButton *)sender {
     if (sender.identifier.length > 0) [self.delegate popoverDidRequestRunWatchNow:sender.identifier];
 }

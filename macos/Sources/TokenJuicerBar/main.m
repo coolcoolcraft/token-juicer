@@ -22,6 +22,8 @@
 @property (nonatomic, strong, nullable) NSTimer *actionBannerTimer;
 @property (nonatomic, strong, nullable) NSTask *caffeinateTask;
 @property (nonatomic, assign) BOOL keepAwake;
+@property (nonatomic, assign) BOOL manualKeepAwake;
+@property (nonatomic, assign) BOOL autoKeepAwake;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lastFiveHourPct;
 @end
 
@@ -79,6 +81,7 @@
     self.languageSetting = TJLoadLanguageSetting();
     self.launchAtLogin = [[NSFileManager defaultManager] fileExistsAtPath:[self launchAgentPath]];
     if ([ud boolForKey:@"tj_keep_awake"]) {
+        self.manualKeepAwake = YES;
         [self setKeepAwake:YES persist:NO];
     }
 
@@ -88,6 +91,7 @@
     }
     self.pools = initialPools;
     self.watches = TJLoadActiveWatches();
+    [self syncAutoKeepAwake];
     self.lastFiveHourPct = [NSMutableDictionary dictionary];
 
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
@@ -187,6 +191,7 @@
             }
             self.pools = results;
             self.watches = watches;
+            [self syncAutoKeepAwake];
             self.lastUpdated = [NSDate date];
             self.isRefreshing = NO;
             [self updateUI];
@@ -277,6 +282,7 @@
         NSArray<TJWatchSummary *> *updatedWatches = TJLoadActiveWatches();
         dispatch_async(dispatch_get_main_queue(), ^{
             self.watches = updatedWatches;
+            [self syncAutoKeepAwake];
             self.isCheckingWatches = NO;
             [self updateUI];
             [self notifyWatchTickOutput:outStr previousWatches:prevWatches];
@@ -344,8 +350,25 @@
     }
 }
 
+- (void)syncAutoKeepAwake {
+    BOOL hasActiveWatches = (self.watches.count > 0);
+    if (hasActiveWatches) {
+        if (!self.keepAwake) {
+            [self setKeepAwake:YES persist:NO];
+            if (self.keepAwake) {
+                self.autoKeepAwake = YES;
+            }
+        }
+    } else if (self.autoKeepAwake && !self.manualKeepAwake) {
+        [self setKeepAwake:NO persist:NO];
+        self.autoKeepAwake = NO;
+    }
+}
+
 - (void)popoverDidToggleKeepAwake:(BOOL)enabled {
+    self.autoKeepAwake = NO;
     [self setKeepAwake:enabled persist:YES];
+    self.manualKeepAwake = self.keepAwake;
     [self showActionMessage:(self.keepAwake ? TJLoc(@"msg.awake_on") : TJLoc(@"msg.awake_off"))
                 autoDismiss:YES];
 }
@@ -450,6 +473,53 @@
     });
 }
 
+- (void)popoverDidRequestQuickWatch {
+    NSTask *t = [self makeJuicerTaskWithArguments:@[@"watch-quick", @"--json"]];
+    if (!t) {
+        [self showActionMessage:TJLoc(@"msg.no_juicer") autoDismiss:YES];
+        return;
+    }
+    [self showActionMessage:TJLoc(@"msg.quick_watching") autoDismiss:NO];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSPipe *p = [NSPipe pipe];
+        t.standardOutput = p;
+        t.standardError = [NSFileHandle fileHandleWithNullDevice];
+        NSData *data = nil;
+        BOOL launched = NO;
+        @try {
+            launched = [t launchAndReturnError:nil];
+            if (launched) {
+                [t waitUntilExit];
+                data = [p.fileHandleForReading readDataToEndOfFile];
+            }
+        } @catch (NSException *ignored) {}
+        NSDictionary *res = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        BOOL ok = launched && (t.terminationStatus == 0) && [res isKindOfClass:[NSDictionary class]];
+        BOOL added = ok && [res[@"ok"] boolValue];
+        NSString *title = nil;
+        if (added && [res[@"watch"] isKindOfClass:[NSDictionary class]]) {
+            id rawTitle = res[@"watch"][@"session_title"];
+            if ([rawTitle isKindOfClass:[NSString class]]) {
+                title = (NSString *)rawTitle;
+            }
+        }
+        NSArray<TJWatchSummary *> *updatedWatches = TJLoadActiveWatches();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.watches = updatedWatches;
+            [self syncAutoKeepAwake];
+            if (!ok) {
+                [self showActionMessage:TJLoc(@"msg.quick_watch_fail") autoDismiss:YES];
+            } else if (added) {
+                NSString *displayTitle = title.length > 0 ? title : TJLoc(@"notify.default_session");
+                [self showActionMessage:[NSString stringWithFormat:TJLoc(@"msg.quick_watch_ok"), displayTitle] autoDismiss:YES];
+            } else {
+                [self showActionMessage:TJLoc(@"msg.quick_watch_empty") autoDismiss:YES];
+            }
+        });
+    });
+}
+
 - (void)sendNotificationWithTitle:(NSString *)title message:(NSString *)message {
     NSString *t = [title stringByReplacingOccurrencesOfString:@"\"" withString:@"'"];
     NSString *m = [message stringByReplacingOccurrencesOfString:@"\"" withString:@"'"];
@@ -498,6 +568,7 @@
         if (launched) [t waitUntilExit];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.watches = TJLoadActiveWatches();
+            [self syncAutoKeepAwake];
             [self showActionMessage:TJLoc(@"msg.paused_watch") autoDismiss:YES];
         });
     });
@@ -554,7 +625,7 @@
     }
     [self showActionMessage:TJLoc(@"msg.checking_update") autoDismiss:NO];
     NSString *bundleVer = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
-    NSString *fallbackVer = (bundleVer.length > 0) ? bundleVer : @"0.3.1";
+    NSString *fallbackVer = (bundleVer.length > 0) ? bundleVer : @"0.4.0";
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSPipe *p = [NSPipe pipe];

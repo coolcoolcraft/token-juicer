@@ -5,12 +5,13 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import sys
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from token_juicer import __version__
@@ -128,8 +129,16 @@ class UpdateLanguageSettingsRequest(BaseModel):
     language: str
 
 
+class UpdateKeepAwakeSettingsRequest(BaseModel):
+    auto_keep_awake_while_watching: bool
+
+
 class InstallSidecarRequest(BaseModel):
     ssh_host: Optional[str] = None
+
+
+class QuickWatchRequest(BaseModel):
+    product: Optional[str] = None
 
 
 def create_app(
@@ -142,13 +151,39 @@ def create_app(
     engine = JuicerEngine(cfg, dry_run=dry_run)
     bg_watcher_enabled = (not dry_run) if enable_background_watcher is None else enable_background_watcher
     watch_lock = threading.Lock()
+    keep_awake_lock = threading.Lock()
     stop_event = threading.Event()
+    auto_keep_awake_active = False
 
     def _has_active_watches() -> bool:
         return bool(
             engine.db.list_watches(status=WatchStatus.WAITING_RESET, limit=1)
             or engine.db.list_watches(status=WatchStatus.OBSERVING, limit=1)
+            or engine.db.list_watches(status=WatchStatus.RUNNING, limit=1)
         )
+
+    def _sync_keep_awake() -> bool:
+        nonlocal auto_keep_awake_active
+        want = bool(engine.config.auto_keep_awake_while_watching) and _has_active_watches()
+        with keep_awake_lock:
+            if dry_run:
+                auto_keep_awake_active = False
+                return False
+            from token_juicer.platform import get_platform
+
+            plat = get_platform()
+            if want and not auto_keep_awake_active:
+                try:
+                    auto_keep_awake_active = bool(plat.start_keep_awake())
+                except Exception:
+                    auto_keep_awake_active = False
+            elif not want and auto_keep_awake_active:
+                try:
+                    plat.stop_keep_awake()
+                except Exception:
+                    pass
+                auto_keep_awake_active = False
+            return auto_keep_awake_active
 
     def _run_watch_check_bg(run_probes: bool = False) -> None:
         if not watch_lock.acquire(blocking=False):
@@ -160,10 +195,13 @@ def create_app(
             pass
         finally:
             watch_lock.release()
+            _sync_keep_awake()
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
+        nonlocal auto_keep_awake_active
         worker: Optional[threading.Thread] = None
+        _sync_keep_awake()
         if bg_watcher_enabled and watch_interval_seconds > 0:
             def _loop() -> None:
                 while not stop_event.wait(float(watch_interval_seconds)):
@@ -177,8 +215,19 @@ def create_app(
             stop_event.set()
             if worker is not None:
                 worker.join(timeout=2.0)
+            with keep_awake_lock:
+                if auto_keep_awake_active and not dry_run:
+                    try:
+                        from token_juicer.platform import get_platform
+
+                        get_platform().stop_keep_awake()
+                    except Exception:
+                        pass
+                    auto_keep_awake_active = False
 
     app = FastAPI(title="TokenJuicer Local Dashboard", version=__version__, lifespan=_lifespan)
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -229,6 +278,8 @@ def create_app(
             "visible_pools": [p.value for p in engine.config.effective_visible_pools()],
             "language": engine.config.language,
             "effective_language": engine.config.effective_language(),
+            "auto_keep_awake_while_watching": bool(engine.config.auto_keep_awake_while_watching),
+            "keep_awake_active": bool(auto_keep_awake_active),
             "pools": pool_cards,
         }
 
@@ -327,9 +378,15 @@ def create_app(
         }
 
     @app.get("/api/sidecar")
-    def sidecar_state() -> dict:
-        from token_juicer.agy_sidecar import sidecar_alive, sidecar_dir
+    def sidecar_state(ssh_host: Optional[str] = None) -> dict:
+        from token_juicer.agy_sidecar import remote_sidecar_alive, sidecar_alive, sidecar_dir
 
+        norm_ssh = (ssh_host or "").strip()
+        if norm_ssh:
+            return {
+                "alive": remote_sidecar_alive(norm_ssh),
+                "ssh_host": norm_ssh,
+            }
         return {
             "alive": sidecar_alive(),
             "installed": (sidecar_dir() / "sidecar.json").is_file(),
@@ -571,6 +628,16 @@ def create_app(
             "effective_language": engine.config.effective_language(),
         }
 
+    @app.patch("/api/settings/keep-awake")
+    def update_keep_awake_settings(req: UpdateKeepAwakeSettingsRequest) -> dict:
+        engine.config.auto_keep_awake_while_watching = bool(req.auto_keep_awake_while_watching)
+        engine.config.save_keep_awake_settings()
+        active = _sync_keep_awake()
+        return {
+            "auto_keep_awake_while_watching": bool(engine.config.auto_keep_awake_while_watching),
+            "keep_awake_active": bool(active),
+        }
+
     @app.get("/api/usage")
     def get_usage(sync: bool = True) -> dict:
         from token_juicer.usage import build_usage_report
@@ -581,6 +648,95 @@ def create_app(
     def list_watches() -> dict:
         items = engine.db.list_watches(limit=50)
         return {"watches": [w.model_dump(mode="json") for w in items]}
+
+    @app.get("/api/overnight-summary")
+    def get_overnight_summary(hours: int = 12) -> dict:
+        from token_juicer.usage import _dt_to_utc_key
+
+        clamped_hours = max(1, min(48, int(hours)))
+        now = datetime.now().astimezone()
+        window_start = now - timedelta(hours=clamped_hours)
+
+        def _to_aware(dt: Optional[datetime]) -> Optional[datetime]:
+            if dt is None:
+                return None
+            if dt.tzinfo is None:
+                return dt.replace(tzinfo=now.tzinfo)
+            return dt.astimezone(now.tzinfo)
+
+        watches = engine.db.list_watches(limit=100)
+        active_watches = [
+            w
+            for w in watches
+            if w.last_resumed_at is not None and _to_aware(w.last_resumed_at) >= window_start
+        ]
+        active_watches.sort(
+            key=lambda w: _to_aware(w.last_resumed_at) or window_start,
+            reverse=True,
+        )
+        resumed_sessions = len(active_watches)
+        completed_sessions = sum(1 for w in active_watches if w.status == WatchStatus.COMPLETED)
+        attention_sessions = sum(1 for w in active_watches if w.status == WatchStatus.NEEDS_ATTENTION)
+        items = [
+            {
+                "watch_id": w.watch_id,
+                "session_title": w.session_title,
+                "pool_id": w.pool_id.value,
+                "status": w.status.value,
+                "resume_count": w.resume_count,
+                "last_resumed_at": w.last_resumed_at.isoformat() if w.last_resumed_at else None,
+            }
+            for w in active_watches[:5]
+        ]
+
+        events = engine.db.list_events(limit=500)
+        event_rounds = sum(
+            1
+            for ev in events
+            if ev.event_type in ("watch_completed", "watch_resumed_observing")
+            and _to_aware(ev.created_at) >= window_start
+        )
+        total_rounds = max(resumed_sessions, event_rounds) if (resumed_sessions > 0 or event_rounds > 0) else 0
+
+        usage_rows = engine.db.aggregate_usage_by_model(
+            start_utc=_dt_to_utc_key(window_start),
+            end_utc=_dt_to_utc_key(now),
+        )
+        total_tokens = sum(
+            r["fresh_input_tokens"] + r["cached_input_tokens"] + r["cache_write_tokens"] + r["output_tokens"]
+            for r in usage_rows
+        )
+        estimated_usd = round(sum(r["estimated_usd"] for r in usage_rows), 4)
+        has_activity = resumed_sessions > 0 or total_rounds > 0
+
+        return {
+            "has_activity": has_activity,
+            "hours": clamped_hours,
+            "resumed_sessions": resumed_sessions,
+            "completed_sessions": completed_sessions,
+            "attention_sessions": attention_sessions,
+            "total_rounds": total_rounds,
+            "total_tokens": total_tokens,
+            "estimated_usd": estimated_usd,
+            "items": items,
+        }
+
+    @app.post("/api/watches/quick-add")
+    def quick_add_watch(
+        background_tasks: BackgroundTasks,
+        req: Optional[QuickWatchRequest] = None,
+    ) -> dict:
+        product = (req.product or "").strip() or None if req else None
+        watch = engine.quick_watch_latest_session(product=product)
+        if watch is None:
+            return {
+                "ok": False,
+                "reason": t("api.err.no_quick_watch", engine.config.effective_language()),
+            }
+        _sync_keep_awake()
+        if bg_watcher_enabled:
+            background_tasks.add_task(_run_watch_check_bg, False)
+        return {"ok": True, "watch": watch.model_dump(mode="json")}
 
     @app.post("/api/watches")
     def create_watch(req: CreateWatchRequest, background_tasks: BackgroundTasks) -> dict:
@@ -638,6 +794,7 @@ def create_app(
             existing.status = target_status
             existing.updated_at = now
             engine.db.update_watch(existing)
+            _sync_keep_awake()
             if should_check_now:
                 background_tasks.add_task(_run_watch_check_bg, False)
             return {"watch": existing.model_dump(mode="json"), "deduplicated": True}
@@ -662,6 +819,7 @@ def create_app(
             verify_cmd=norm_verify,
             initial_status=target_status,
         )
+        _sync_keep_awake()
         if should_check_now:
             background_tasks.add_task(_run_watch_check_bg, False)
         return {"watch": watch.model_dump(mode="json"), "deduplicated": False}
@@ -864,6 +1022,7 @@ def create_app(
     def tick_watches() -> dict:
         with watch_lock:
             actions = engine.check_watches()
+        _sync_keep_awake()
         return {"actions": actions}
 
     @app.post("/api/watches/{watch_id}/pause")
@@ -874,6 +1033,7 @@ def create_app(
         w.status = WatchStatus.PAUSED
         w.updated_at = datetime.now().astimezone()
         engine.db.update_watch(w)
+        _sync_keep_awake()
         return {"watch": w.model_dump(mode="json")}
 
     @app.post("/api/watches/{watch_id}/resume")
@@ -889,6 +1049,7 @@ def create_app(
         w.last_error = None
         w.updated_at = now
         engine.db.update_watch(w)
+        _sync_keep_awake()
         if bg_watcher_enabled:
             background_tasks.add_task(_run_watch_check_bg, False)
         return {"watch": w.model_dump(mode="json")}
@@ -907,6 +1068,7 @@ def create_app(
         w.user_activity_detected_at = None
         w.updated_at = now
         engine.db.update_watch(w)
+        _sync_keep_awake()
         engine.db.log_event(
             event_type="watch_completed",
             message=f"用户手动标记托管完成: {w.session_title} ({w.watch_id})",
@@ -921,12 +1083,14 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
         with watch_lock:
             actions = engine.check_watches(force_watch_id=watch_id)
+        _sync_keep_awake()
         return {"actions": actions}
 
     @app.delete("/api/watches/{watch_id}")
     def delete_watch(watch_id: str) -> dict:
         if not engine.db.delete_watch(watch_id):
             raise HTTPException(status_code=404, detail=f"Watch not found: {watch_id}")
+        _sync_keep_awake()
         return {"ok": True}
 
     return app

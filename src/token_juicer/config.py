@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
@@ -47,6 +48,30 @@ class JuicerConfig(BaseModel):
     codex_billing_day: int | None = None
     antigravity_monthly_fee_usd: float | None = None
     antigravity_billing_day: int | None = None
+    provider_billing: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    auto_keep_awake_while_watching: bool = True
+
+    def get_provider_billing(
+        self, provider_id: str
+    ) -> tuple[Optional[float], Optional[int]]:
+        """Return (monthly_fee_usd, billing_day) for a provider, with legacy fallback."""
+        legacy_fee: Optional[float] = None
+        legacy_day: Optional[int] = None
+        if provider_id == "codex":
+            legacy_fee = self.codex_monthly_fee_usd
+            legacy_day = self.codex_billing_day
+        elif provider_id == "antigravity":
+            legacy_fee = self.antigravity_monthly_fee_usd
+            legacy_day = self.antigravity_billing_day
+
+        entry = self.provider_billing.get(provider_id)
+        if isinstance(entry, dict) and entry:
+            raw_fee = entry.get("monthly_fee_usd")
+            raw_day = entry.get("billing_day")
+            fee = float(raw_fee) if raw_fee is not None else legacy_fee
+            day = int(raw_day) if raw_day is not None else legacy_day
+            return fee, day
+        return legacy_fee, legacy_day
 
     @property
     def db_path(self) -> Path:
@@ -79,13 +104,15 @@ class JuicerConfig(BaseModel):
 
     def effective_visible_pools(self) -> list:
         """Return ordered list of PoolIds to display (empty config means all pools)."""
-        from token_juicer.models import PoolId
-
-        all_pools = [PoolId.CODEX_5H, PoolId.ANTIGRAVITY_GEMINI, PoolId.ANTIGRAVITY_3P]
+        all_pools = list(self.pool_specs().keys())
         if not self.visible_pools:
             return all_pools
         wanted = {str(x).strip() for x in self.visible_pools if str(x).strip()}
-        filtered = [p for p in all_pools if p.value in wanted]
+        filtered = [
+            p
+            for p in all_pools
+            if (p.value if hasattr(p, "value") else str(p)) in wanted
+        ]
         return filtered or all_pools
 
     def effective_language(self) -> str:
@@ -167,10 +194,14 @@ class JuicerConfig(BaseModel):
 
     def save_display_settings(self) -> Path:
         """Persist visible_pools preference into config.toml (all enabled -> omit key)."""
-        from token_juicer.models import PoolId
-
-        all_ids = [PoolId.CODEX_5H.value, PoolId.ANTIGRAVITY_GEMINI.value, PoolId.ANTIGRAVITY_3P.value]
-        eff = [p.value for p in self.effective_visible_pools()]
+        all_ids = [
+            p.value if hasattr(p, "value") else str(p)
+            for p in self.pool_specs().keys()
+        ]
+        eff = [
+            p.value if hasattr(p, "value") else str(p)
+            for p in self.effective_visible_pools()
+        ]
         stored = [] if eff == all_ids else eff
         self.visible_pools = stored
         return self._write_toml_updates({"visible_pools": stored})
@@ -193,3 +224,11 @@ class JuicerConfig(BaseModel):
         norm = normalize_language_setting(self.language)
         self.language = norm
         return self._write_toml_updates({"language": None if norm == "auto" else norm})
+
+    def save_keep_awake_settings(self) -> Path:
+        """Persist auto_keep_awake_while_watching preference (default True omits key)."""
+        val = bool(self.auto_keep_awake_while_watching)
+        self.auto_keep_awake_while_watching = val
+        return self._write_toml_updates(
+            {"auto_keep_awake_while_watching": None if val else False}
+        )

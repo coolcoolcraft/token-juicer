@@ -11,7 +11,12 @@ import subprocess
 import time
 from typing import TYPE_CHECKING, Optional
 
-from token_juicer.agy_sidecar import get_metadata_via_sidecar, sidecar_alive
+from token_juicer.agy_sidecar import (
+    get_metadata_via_remote_sidecar,
+    get_metadata_via_sidecar,
+    remote_sidecar_alive,
+    sidecar_alive,
+)
 from token_juicer.discovery import find_agy_binary
 from token_juicer.drivers.antigravity_api import AntigravityAPIDriver
 from token_juicer.drivers.base import BaseDriver
@@ -22,7 +27,10 @@ from token_juicer.probes.base import ProbeReading
 from token_juicer.probes.native_cli import probe_agy_cli
 from token_juicer.providers.base import ProviderPlugin
 from token_juicer.rpc_utils import run_subprocess
-from token_juicer.sessions import extract_antigravity_transcript_context
+from token_juicer.sessions import (
+    extract_antigravity_transcript_details,
+    fetch_remote_antigravity_transcript_details,
+)
 
 if TYPE_CHECKING:
     from token_juicer.config import JuicerConfig
@@ -214,11 +222,12 @@ class AntigravityProvider(ProviderPlugin):
         self, session_id: str, ssh_host: Optional[str] = None
     ) -> SessionSnapshot:
         recent_turns = ""
+        last_user_at: Optional[datetime] = None
         meta: Optional[dict] = None
         run_state = SessionRunState.UNKNOWN
 
         if not ssh_host:
-            recent_turns = extract_antigravity_transcript_context(session_id)
+            recent_turns, last_user_at = extract_antigravity_transcript_details(session_id)
             if sidecar_alive():
                 meta = get_metadata_via_sidecar(session_id)
                 run_state = parse_antigravity_metadata_state(meta)
@@ -240,6 +249,17 @@ class AntigravityProvider(ProviderPlugin):
                 pass
             if run_state == SessionRunState.UNKNOWN and recent_turns:
                 run_state = SessionRunState.IDLE
+        else:
+            recent_turns, remote_age, last_user_at = fetch_remote_antigravity_transcript_details(
+                ssh_host, session_id
+            )
+            if remote_sidecar_alive(ssh_host):
+                meta = get_metadata_via_remote_sidecar(ssh_host, session_id)
+                run_state = parse_antigravity_metadata_state(meta)
+            if remote_age is not None and remote_age < 30.0:
+                run_state = SessionRunState.RUNNING
+            if run_state == SessionRunState.UNKNOWN and recent_turns:
+                run_state = SessionRunState.IDLE
 
         if run_state != SessionRunState.RUNNING and recent_turns:
             lower_tail = recent_turns[-800:].lower()
@@ -256,6 +276,7 @@ class AntigravityProvider(ProviderPlugin):
             provider="antigravity",
             run_state=run_state,
             last_turn_hash=turn_hash,
+            last_user_at=last_user_at,
             recent_turns=recent_turns,
             raw_metadata=meta or {},
         )

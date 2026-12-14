@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -43,15 +44,19 @@ class JuicerDB:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(db_path), timeout=15.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL;")
-        self._init_schema()
-        self._migrate_legacy_pools()
-        self._seed_pools()
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA busy_timeout=5000;")
+            self._init_schema()
+            self._migrate_legacy_pools()
+            self._seed_pools()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def _init_schema(self) -> None:
         self._conn.executescript(
@@ -329,58 +334,61 @@ class JuicerDB:
         )
 
     def get_pool(self, pool_id: PoolId) -> Optional[PoolState]:
-        row = self._conn.execute(
-            "SELECT * FROM pools WHERE pool_id = ?", (pool_id.value,)
-        ).fetchone()
-        return self._row_to_pool(row) if row else None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM pools WHERE pool_id = ?", (pool_id.value,)
+            ).fetchone()
+            return self._row_to_pool(row) if row else None
 
     def list_pools(self) -> list[PoolState]:
-        rows = self._conn.execute("SELECT * FROM pools ORDER BY pool_id").fetchall()
-        order = [PoolId.CODEX_5H, PoolId.ANTIGRAVITY_GEMINI, PoolId.ANTIGRAVITY_3P]
-        by_id = {PoolId(r["pool_id"]): self._row_to_pool(r) for r in rows}
-        return [by_id[p] for p in order if p in by_id]
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM pools ORDER BY pool_id").fetchall()
+            order = [PoolId.CODEX_5H, PoolId.ANTIGRAVITY_GEMINI, PoolId.ANTIGRAVITY_3P]
+            by_id = {PoolId(r["pool_id"]): self._row_to_pool(r) for r in rows}
+            return [by_id[p] for p in order if p in by_id]
 
     def update_pool(self, pool: PoolState) -> None:
-        self._conn.execute(
-            """
-            UPDATE pools SET
-                display_name = ?,
-                window_type = ?,
-                window_capacity_units = ?,
-                window_used_units = ?,
-                window_started_at = ?,
-                window_reset_at = ?,
-                weekly_capacity_units = ?,
-                weekly_used_units = ?,
-                weekly_reset_at = ?,
-                cooldown_until = ?,
-                last_primer_date = ?,
-                probe_source = ?,
-                last_probed_at = ?,
-                model_groups_json = ?,
-                updated_at = ?
-            WHERE pool_id = ?
-            """,
-            (
-                pool.display_name,
-                pool.window_type,
-                pool.window_capacity_units,
-                pool.window_used_units,
-                _dt_to_str(pool.window_started_at),
-                _dt_to_str(pool.window_reset_at),
-                pool.weekly_capacity_units,
-                pool.weekly_used_units,
-                _dt_to_str(pool.weekly_reset_at),
-                _dt_to_str(pool.cooldown_until),
-                pool.last_primer_date,
-                pool.probe_source,
-                _dt_to_str(pool.last_probed_at),
-                json.dumps(pool.model_groups, ensure_ascii=False),
-                _dt_to_str(pool.updated_at or datetime.now().astimezone()),
-                pool.pool_id.value,
-            ),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE pools SET
+                    display_name = ?,
+                    window_type = ?,
+                    window_capacity_units = ?,
+                    window_used_units = ?,
+                    window_started_at = ?,
+                    window_reset_at = ?,
+                    weekly_capacity_units = ?,
+                    weekly_used_units = ?,
+                    weekly_reset_at = ?,
+                    cooldown_until = ?,
+                    last_primer_date = ?,
+                    probe_source = ?,
+                    last_probed_at = ?,
+                    model_groups_json = ?,
+                    updated_at = ?
+                WHERE pool_id = ?
+                """,
+                (
+                    pool.display_name,
+                    pool.window_type,
+                    pool.window_capacity_units,
+                    pool.window_used_units,
+                    _dt_to_str(pool.window_started_at),
+                    _dt_to_str(pool.window_reset_at),
+                    pool.weekly_capacity_units,
+                    pool.weekly_used_units,
+                    _dt_to_str(pool.weekly_reset_at),
+                    _dt_to_str(pool.cooldown_until),
+                    pool.last_primer_date,
+                    pool.probe_source,
+                    _dt_to_str(pool.last_probed_at),
+                    json.dumps(pool.model_groups, ensure_ascii=False),
+                    _dt_to_str(pool.updated_at or datetime.now().astimezone()),
+                    pool.pool_id.value,
+                ),
+            )
+            self._conn.commit()
 
     def _row_to_task(self, row: sqlite3.Row) -> TaskRecord:
         tp = row["test_passed"]
@@ -413,52 +421,54 @@ class JuicerDB:
         )
 
     def create_task(self, task: TaskRecord) -> TaskRecord:
-        self._conn.execute(
-            """
-            INSERT INTO tasks (
-                task_id, title, recipe, target_pool, priority, status, prompt,
-                repo_path, test_cmd, model_tier, parent_task_id, group_id,
-                source_path, branch_name, worktree_path, test_passed,
-                test_output, diff_summary, output_path, output_preview,
-                error_message, created_at, updated_at, started_at, completed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                task.task_id,
-                task.title,
-                task.recipe.value,
-                task.target_pool.value,
-                task.priority,
-                task.status.value,
-                task.prompt,
-                task.repo_path,
-                task.test_cmd,
-                task.model_tier,
-                task.parent_task_id,
-                task.group_id,
-                task.source_path,
-                task.branch_name,
-                task.worktree_path,
-                None if task.test_passed is None else int(task.test_passed),
-                task.test_output,
-                task.diff_summary,
-                task.output_path,
-                task.output_preview,
-                task.error_message,
-                _dt_to_str(task.created_at),
-                _dt_to_str(task.updated_at),
-                _dt_to_str(task.started_at),
-                _dt_to_str(task.completed_at),
-            ),
-        )
-        self._conn.commit()
-        return task
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO tasks (
+                    task_id, title, recipe, target_pool, priority, status, prompt,
+                    repo_path, test_cmd, model_tier, parent_task_id, group_id,
+                    source_path, branch_name, worktree_path, test_passed,
+                    test_output, diff_summary, output_path, output_preview,
+                    error_message, created_at, updated_at, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task.task_id,
+                    task.title,
+                    task.recipe.value,
+                    task.target_pool.value,
+                    task.priority,
+                    task.status.value,
+                    task.prompt,
+                    task.repo_path,
+                    task.test_cmd,
+                    task.model_tier,
+                    task.parent_task_id,
+                    task.group_id,
+                    task.source_path,
+                    task.branch_name,
+                    task.worktree_path,
+                    None if task.test_passed is None else int(task.test_passed),
+                    task.test_output,
+                    task.diff_summary,
+                    task.output_path,
+                    task.output_preview,
+                    task.error_message,
+                    _dt_to_str(task.created_at),
+                    _dt_to_str(task.updated_at),
+                    _dt_to_str(task.started_at),
+                    _dt_to_str(task.completed_at),
+                ),
+            )
+            self._conn.commit()
+            return task
 
     def get_task(self, task_id: str) -> Optional[TaskRecord]:
-        row = self._conn.execute(
-            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
-        ).fetchone()
-        return self._row_to_task(row) if row else None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            return self._row_to_task(row) if row else None
 
     def list_tasks(
         self,
@@ -466,119 +476,124 @@ class JuicerDB:
         pool_id: Optional[PoolId] = None,
         limit: int = 100,
     ) -> list[TaskRecord]:
-        clauses: list[str] = []
-        params: list = []
-        if status is not None:
-            clauses.append("status = ?")
-            params.append(status.value)
-        if pool_id is not None:
-            clauses.append("target_pool = ?")
-            params.append(pool_id.value)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM tasks {where} ORDER BY priority ASC, created_at DESC LIMIT ?"
-        params.append(limit)
-        rows = self._conn.execute(sql, params).fetchall()
-        return [self._row_to_task(r) for r in rows]
+        with self._lock:
+            clauses: list[str] = []
+            params: list = []
+            if status is not None:
+                clauses.append("status = ?")
+                params.append(status.value)
+            if pool_id is not None:
+                clauses.append("target_pool = ?")
+                params.append(pool_id.value)
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            sql = f"SELECT * FROM tasks {where} ORDER BY priority ASC, created_at DESC LIMIT ?"
+            params.append(limit)
+            rows = self._conn.execute(sql, params).fetchall()
+            return [self._row_to_task(r) for r in rows]
 
     def next_queued_task(self, pool_id: PoolId) -> Optional[TaskRecord]:
-        row = self._conn.execute(
-            """
-            SELECT * FROM tasks
-            WHERE target_pool = ? AND status IN ('queued', 'deferred')
-            ORDER BY priority ASC, created_at ASC
-            LIMIT 1
-            """,
-            (pool_id.value,),
-        ).fetchone()
-        return self._row_to_task(row) if row else None
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE target_pool = ? AND status IN ('queued', 'deferred')
+                ORDER BY priority ASC, created_at ASC
+                LIMIT 1
+                """,
+                (pool_id.value,),
+            ).fetchone()
+            return self._row_to_task(row) if row else None
 
     def update_task(self, task: TaskRecord) -> None:
-        self._conn.execute(
-            """
-            UPDATE tasks SET
-                title = ?, recipe = ?, target_pool = ?, priority = ?, status = ?,
-                prompt = ?, repo_path = ?, test_cmd = ?, model_tier = ?,
-                parent_task_id = ?, group_id = ?, source_path = ?,
-                branch_name = ?, worktree_path = ?, test_passed = ?,
-                test_output = ?, diff_summary = ?, output_path = ?,
-                output_preview = ?, error_message = ?, updated_at = ?,
-                started_at = ?, completed_at = ?
-            WHERE task_id = ?
-            """,
-            (
-                task.title,
-                task.recipe.value,
-                task.target_pool.value,
-                task.priority,
-                task.status.value,
-                task.prompt,
-                task.repo_path,
-                task.test_cmd,
-                task.model_tier,
-                task.parent_task_id,
-                task.group_id,
-                task.source_path,
-                task.branch_name,
-                task.worktree_path,
-                None if task.test_passed is None else int(task.test_passed),
-                task.test_output,
-                task.diff_summary,
-                task.output_path,
-                task.output_preview,
-                task.error_message,
-                _dt_to_str(task.updated_at),
-                _dt_to_str(task.started_at),
-                _dt_to_str(task.completed_at),
-                task.task_id,
-            ),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE tasks SET
+                    title = ?, recipe = ?, target_pool = ?, priority = ?, status = ?,
+                    prompt = ?, repo_path = ?, test_cmd = ?, model_tier = ?,
+                    parent_task_id = ?, group_id = ?, source_path = ?,
+                    branch_name = ?, worktree_path = ?, test_passed = ?,
+                    test_output = ?, diff_summary = ?, output_path = ?,
+                    output_preview = ?, error_message = ?, updated_at = ?,
+                    started_at = ?, completed_at = ?
+                WHERE task_id = ?
+                """,
+                (
+                    task.title,
+                    task.recipe.value,
+                    task.target_pool.value,
+                    task.priority,
+                    task.status.value,
+                    task.prompt,
+                    task.repo_path,
+                    task.test_cmd,
+                    task.model_tier,
+                    task.parent_task_id,
+                    task.group_id,
+                    task.source_path,
+                    task.branch_name,
+                    task.worktree_path,
+                    None if task.test_passed is None else int(task.test_passed),
+                    task.test_output,
+                    task.diff_summary,
+                    task.output_path,
+                    task.output_preview,
+                    task.error_message,
+                    _dt_to_str(task.updated_at),
+                    _dt_to_str(task.started_at),
+                    _dt_to_str(task.completed_at),
+                    task.task_id,
+                ),
+            )
+            self._conn.commit()
 
     def record_run(self, run: RunRecord) -> None:
-        self._conn.execute(
-            """
-            INSERT INTO runs (
-                run_id, task_id, pool_id, driver_name, model_used, status,
-                estimated_units, duration_seconds, rate_limit_reset_at,
-                raw_excerpt, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                run.run_id,
-                run.task_id,
-                run.pool_id.value,
-                run.driver_name,
-                run.model_used,
-                run.status,
-                run.estimated_units,
-                run.duration_seconds,
-                _dt_to_str(run.rate_limit_reset_at),
-                run.raw_excerpt,
-                _dt_to_str(run.created_at),
-            ),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO runs (
+                    run_id, task_id, pool_id, driver_name, model_used, status,
+                    estimated_units, duration_seconds, rate_limit_reset_at,
+                    raw_excerpt, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run.run_id,
+                    run.task_id,
+                    run.pool_id.value,
+                    run.driver_name,
+                    run.model_used,
+                    run.status,
+                    run.estimated_units,
+                    run.duration_seconds,
+                    _dt_to_str(run.rate_limit_reset_at),
+                    run.raw_excerpt,
+                    _dt_to_str(run.created_at),
+                ),
+            )
+            self._conn.commit()
 
     def list_runs(self, limit: int = 50) -> list[RunRecord]:
-        rows = self._conn.execute(
-            "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [
-            RunRecord(
-                run_id=r["run_id"],
-                task_id=r["task_id"],
-                pool_id=PoolId(r["pool_id"]),
-                driver_name=r["driver_name"],
-                model_used=r["model_used"],
-                status=r["status"],
-                estimated_units=r["estimated_units"],
-                duration_seconds=r["duration_seconds"],
-                rate_limit_reset_at=_str_to_dt(r["rate_limit_reset_at"]),
-                raw_excerpt=r["raw_excerpt"],
-                created_at=datetime.fromisoformat(r["created_at"]),
-            )
-            for r in rows
-        ]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [
+                RunRecord(
+                    run_id=r["run_id"],
+                    task_id=r["task_id"],
+                    pool_id=PoolId(r["pool_id"]),
+                    driver_name=r["driver_name"],
+                    model_used=r["model_used"],
+                    status=r["status"],
+                    estimated_units=r["estimated_units"],
+                    duration_seconds=r["duration_seconds"],
+                    rate_limit_reset_at=_str_to_dt(r["rate_limit_reset_at"]),
+                    raw_excerpt=r["raw_excerpt"],
+                    created_at=datetime.fromisoformat(r["created_at"]),
+                )
+                for r in rows
+            ]
 
     def _row_to_watch(self, row: sqlite3.Row) -> SessionWatch:
         keys = set(row.keys())
@@ -640,136 +655,141 @@ class JuicerDB:
         )
 
     def create_watch(self, watch: SessionWatch) -> SessionWatch:
-        self._conn.execute(
-            """
-            INSERT INTO session_watches (
-                watch_id, pool_id, provider, session_id, session_title, cwd,
-                model_override, resume_prompt, mode, goal_text, goal_items_json,
-                goal_synced_at, user_activity_detected_at, suggested_new_goals_json,
-                verify_cmd, pending_next_prompt, last_judged_turn_hash,
-                last_judgement_json, consecutive_no_progress, status,
-                min_remaining_pct, min_weekly_remaining_pct, auto_repeat_on_limit,
-                max_resumes, resume_count, wait_until, last_output, last_error,
-                created_at, updated_at, last_resumed_at, ssh_host
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                watch.watch_id,
-                watch.pool_id.value,
-                watch.provider,
-                watch.session_id,
-                watch.session_title,
-                watch.cwd,
-                watch.model_override,
-                watch.resume_prompt,
-                watch.mode.value,
-                watch.goal_text,
-                json.dumps([g.model_dump() for g in watch.goal_items], ensure_ascii=False),
-                _dt_to_str(watch.goal_synced_at),
-                _dt_to_str(watch.user_activity_detected_at),
-                json.dumps(watch.suggested_new_goals, ensure_ascii=False),
-                watch.verify_cmd,
-                watch.pending_next_prompt,
-                watch.last_judged_turn_hash,
-                watch.last_judgement.model_dump_json() if watch.last_judgement else None,
-                watch.consecutive_no_progress,
-                watch.status.value,
-                watch.min_remaining_pct,
-                watch.min_weekly_remaining_pct,
-                int(watch.auto_repeat_on_limit),
-                watch.max_resumes,
-                watch.resume_count,
-                _dt_to_str(watch.wait_until),
-                watch.last_output,
-                watch.last_error,
-                _dt_to_str(watch.created_at),
-                _dt_to_str(watch.updated_at),
-                _dt_to_str(watch.last_resumed_at),
-                watch.ssh_host,
-            ),
-        )
-        self._conn.commit()
-        return watch
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO session_watches (
+                    watch_id, pool_id, provider, session_id, session_title, cwd,
+                    model_override, resume_prompt, mode, goal_text, goal_items_json,
+                    goal_synced_at, user_activity_detected_at, suggested_new_goals_json,
+                    verify_cmd, pending_next_prompt, last_judged_turn_hash,
+                    last_judgement_json, consecutive_no_progress, status,
+                    min_remaining_pct, min_weekly_remaining_pct, auto_repeat_on_limit,
+                    max_resumes, resume_count, wait_until, last_output, last_error,
+                    created_at, updated_at, last_resumed_at, ssh_host
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    watch.watch_id,
+                    watch.pool_id.value,
+                    watch.provider,
+                    watch.session_id,
+                    watch.session_title,
+                    watch.cwd,
+                    watch.model_override,
+                    watch.resume_prompt,
+                    watch.mode.value,
+                    watch.goal_text,
+                    json.dumps([g.model_dump() for g in watch.goal_items], ensure_ascii=False),
+                    _dt_to_str(watch.goal_synced_at),
+                    _dt_to_str(watch.user_activity_detected_at),
+                    json.dumps(watch.suggested_new_goals, ensure_ascii=False),
+                    watch.verify_cmd,
+                    watch.pending_next_prompt,
+                    watch.last_judged_turn_hash,
+                    watch.last_judgement.model_dump_json() if watch.last_judgement else None,
+                    watch.consecutive_no_progress,
+                    watch.status.value,
+                    watch.min_remaining_pct,
+                    watch.min_weekly_remaining_pct,
+                    int(watch.auto_repeat_on_limit),
+                    watch.max_resumes,
+                    watch.resume_count,
+                    _dt_to_str(watch.wait_until),
+                    watch.last_output,
+                    watch.last_error,
+                    _dt_to_str(watch.created_at),
+                    _dt_to_str(watch.updated_at),
+                    _dt_to_str(watch.last_resumed_at),
+                    watch.ssh_host,
+                ),
+            )
+            self._conn.commit()
+            return watch
 
     def get_watch(self, watch_id: str) -> Optional[SessionWatch]:
-        row = self._conn.execute(
-            "SELECT * FROM session_watches WHERE watch_id = ?", (watch_id,)
-        ).fetchone()
-        return self._row_to_watch(row) if row else None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM session_watches WHERE watch_id = ?", (watch_id,)
+            ).fetchone()
+            return self._row_to_watch(row) if row else None
 
     def list_watches(
         self, status: Optional[WatchStatus] = None, limit: int = 50
     ) -> list[SessionWatch]:
-        if status is not None:
-            rows = self._conn.execute(
-                "SELECT * FROM session_watches WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
-                (status.value, limit),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM session_watches ORDER BY updated_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        return [self._row_to_watch(r) for r in rows]
+        with self._lock:
+            if status is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM session_watches WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+                    (status.value, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM session_watches ORDER BY updated_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [self._row_to_watch(r) for r in rows]
 
     def update_watch(self, watch: SessionWatch) -> None:
-        self._conn.execute(
-            """
-            UPDATE session_watches SET
-                pool_id = ?, provider = ?, session_id = ?, session_title = ?,
-                cwd = ?, model_override = ?, resume_prompt = ?, mode = ?,
-                goal_text = ?, goal_items_json = ?, goal_synced_at = ?,
-                user_activity_detected_at = ?, suggested_new_goals_json = ?,
-                verify_cmd = ?, pending_next_prompt = ?, last_judged_turn_hash = ?,
-                last_judgement_json = ?, consecutive_no_progress = ?, status = ?,
-                min_remaining_pct = ?, min_weekly_remaining_pct = ?,
-                auto_repeat_on_limit = ?, max_resumes = ?,
-                resume_count = ?, wait_until = ?, last_output = ?, last_error = ?,
-                updated_at = ?, last_resumed_at = ?, ssh_host = ?
-            WHERE watch_id = ?
-            """,
-            (
-                watch.pool_id.value,
-                watch.provider,
-                watch.session_id,
-                watch.session_title,
-                watch.cwd,
-                watch.model_override,
-                watch.resume_prompt,
-                watch.mode.value,
-                watch.goal_text,
-                json.dumps([g.model_dump() for g in watch.goal_items], ensure_ascii=False),
-                _dt_to_str(watch.goal_synced_at),
-                _dt_to_str(watch.user_activity_detected_at),
-                json.dumps(watch.suggested_new_goals, ensure_ascii=False),
-                watch.verify_cmd,
-                watch.pending_next_prompt,
-                watch.last_judged_turn_hash,
-                watch.last_judgement.model_dump_json() if watch.last_judgement else None,
-                watch.consecutive_no_progress,
-                watch.status.value,
-                watch.min_remaining_pct,
-                watch.min_weekly_remaining_pct,
-                int(watch.auto_repeat_on_limit),
-                watch.max_resumes,
-                watch.resume_count,
-                _dt_to_str(watch.wait_until),
-                watch.last_output,
-                watch.last_error,
-                _dt_to_str(watch.updated_at),
-                _dt_to_str(watch.last_resumed_at),
-                watch.ssh_host,
-                watch.watch_id,
-            ),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE session_watches SET
+                    pool_id = ?, provider = ?, session_id = ?, session_title = ?,
+                    cwd = ?, model_override = ?, resume_prompt = ?, mode = ?,
+                    goal_text = ?, goal_items_json = ?, goal_synced_at = ?,
+                    user_activity_detected_at = ?, suggested_new_goals_json = ?,
+                    verify_cmd = ?, pending_next_prompt = ?, last_judged_turn_hash = ?,
+                    last_judgement_json = ?, consecutive_no_progress = ?, status = ?,
+                    min_remaining_pct = ?, min_weekly_remaining_pct = ?,
+                    auto_repeat_on_limit = ?, max_resumes = ?,
+                    resume_count = ?, wait_until = ?, last_output = ?, last_error = ?,
+                    updated_at = ?, last_resumed_at = ?, ssh_host = ?
+                WHERE watch_id = ?
+                """,
+                (
+                    watch.pool_id.value,
+                    watch.provider,
+                    watch.session_id,
+                    watch.session_title,
+                    watch.cwd,
+                    watch.model_override,
+                    watch.resume_prompt,
+                    watch.mode.value,
+                    watch.goal_text,
+                    json.dumps([g.model_dump() for g in watch.goal_items], ensure_ascii=False),
+                    _dt_to_str(watch.goal_synced_at),
+                    _dt_to_str(watch.user_activity_detected_at),
+                    json.dumps(watch.suggested_new_goals, ensure_ascii=False),
+                    watch.verify_cmd,
+                    watch.pending_next_prompt,
+                    watch.last_judged_turn_hash,
+                    watch.last_judgement.model_dump_json() if watch.last_judgement else None,
+                    watch.consecutive_no_progress,
+                    watch.status.value,
+                    watch.min_remaining_pct,
+                    watch.min_weekly_remaining_pct,
+                    int(watch.auto_repeat_on_limit),
+                    watch.max_resumes,
+                    watch.resume_count,
+                    _dt_to_str(watch.wait_until),
+                    watch.last_output,
+                    watch.last_error,
+                    _dt_to_str(watch.updated_at),
+                    _dt_to_str(watch.last_resumed_at),
+                    watch.ssh_host,
+                    watch.watch_id,
+                ),
+            )
+            self._conn.commit()
 
     def delete_watch(self, watch_id: str) -> bool:
-        cur = self._conn.execute(
-            "DELETE FROM session_watches WHERE watch_id = ?", (watch_id,)
-        )
-        self._conn.commit()
-        return cur.rowcount > 0
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM session_watches WHERE watch_id = ?", (watch_id,)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def log_event(
         self,
@@ -779,40 +799,43 @@ class JuicerDB:
         task_id: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> None:
-        ts = now or datetime.now().astimezone()
-        self._conn.execute(
-            "INSERT INTO events (pool_id, task_id, event_type, message, created_at) VALUES (?, ?, ?, ?, ?)",
-            (
-                pool_id.value if pool_id else None,
-                task_id,
-                event_type,
-                message,
-                _dt_to_str(ts),
-            ),
-        )
-        self._conn.commit()
+        with self._lock:
+            ts = now or datetime.now().astimezone()
+            self._conn.execute(
+                "INSERT INTO events (pool_id, task_id, event_type, message, created_at) VALUES (?, ?, ?, ?, ?)",
+                (
+                    pool_id.value if pool_id else None,
+                    task_id,
+                    event_type,
+                    message,
+                    _dt_to_str(ts),
+                ),
+            )
+            self._conn.commit()
 
     def list_events(self, limit: int = 40) -> list[SchedulerEvent]:
-        rows = self._conn.execute(
-            "SELECT * FROM events ORDER BY event_id DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [
-            SchedulerEvent(
-                event_id=r["event_id"],
-                pool_id=PoolId(r["pool_id"]) if r["pool_id"] else None,
-                task_id=r["task_id"],
-                event_type=r["event_type"],
-                message=r["message"],
-                created_at=datetime.fromisoformat(r["created_at"]),
-            )
-            for r in rows
-        ]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM events ORDER BY event_id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [
+                SchedulerEvent(
+                    event_id=r["event_id"],
+                    pool_id=PoolId(r["pool_id"]) if r["pool_id"] else None,
+                    task_id=r["task_id"],
+                    event_type=r["event_type"],
+                    message=r["message"],
+                    created_at=datetime.fromisoformat(r["created_at"]),
+                )
+                for r in rows
+            ]
 
     def get_usage_file_state(self, file_path: str) -> Optional[dict]:
-        row = self._conn.execute(
-            "SELECT * FROM token_usage_files WHERE file_path = ?", (file_path,)
-        ).fetchone()
-        return dict(row) if row else None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM token_usage_files WHERE file_path = ?", (file_path,)
+            ).fetchone()
+            return dict(row) if row else None
 
     def upsert_usage_file_state(
         self,
@@ -825,47 +848,50 @@ class JuicerDB:
         last_model: Optional[str],
         last_total_json: Optional[str],
     ) -> None:
-        now_str = datetime.now().astimezone().isoformat()
-        self._conn.execute(
-            """
-            INSERT INTO token_usage_files (
-                file_path, provider, mtime, size, byte_offset, last_model, last_total_json, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(file_path) DO UPDATE SET
-                provider = excluded.provider,
-                mtime = excluded.mtime,
-                size = excluded.size,
-                byte_offset = excluded.byte_offset,
-                last_model = excluded.last_model,
-                last_total_json = excluded.last_total_json,
-                updated_at = excluded.updated_at
-            """,
-            (file_path, provider, mtime, size, byte_offset, last_model, last_total_json, now_str),
-        )
-        self._conn.commit()
+        with self._lock:
+            now_str = datetime.now().astimezone().isoformat()
+            self._conn.execute(
+                """
+                INSERT INTO token_usage_files (
+                    file_path, provider, mtime, size, byte_offset, last_model, last_total_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(file_path) DO UPDATE SET
+                    provider = excluded.provider,
+                    mtime = excluded.mtime,
+                    size = excluded.size,
+                    byte_offset = excluded.byte_offset,
+                    last_model = excluded.last_model,
+                    last_total_json = excluded.last_total_json,
+                    updated_at = excluded.updated_at
+                """,
+                (file_path, provider, mtime, size, byte_offset, last_model, last_total_json, now_str),
+            )
+            self._conn.commit()
 
     def delete_usage_events_for_file(self, file_path: str) -> None:
-        self._conn.execute("DELETE FROM token_usage_events WHERE file_path = ?", (file_path,))
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute("DELETE FROM token_usage_events WHERE file_path = ?", (file_path,))
+            self._conn.commit()
 
     def insert_usage_events(self, events: list[dict]) -> None:
         if not events:
             return
-        self._conn.executemany(
-            """
-            INSERT INTO token_usage_events (
-                file_path, provider, pool_id, model, ts,
-                fresh_input_tokens, cached_input_tokens, cache_write_tokens,
-                output_tokens, reasoning_tokens, estimated_usd
-            ) VALUES (
-                :file_path, :provider, :pool_id, :model, :ts,
-                :fresh_input_tokens, :cached_input_tokens, :cache_write_tokens,
-                :output_tokens, :reasoning_tokens, :estimated_usd
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO token_usage_events (
+                    file_path, provider, pool_id, model, ts,
+                    fresh_input_tokens, cached_input_tokens, cache_write_tokens,
+                    output_tokens, reasoning_tokens, estimated_usd
+                ) VALUES (
+                    :file_path, :provider, :pool_id, :model, :ts,
+                    :fresh_input_tokens, :cached_input_tokens, :cache_write_tokens,
+                    :output_tokens, :reasoning_tokens, :estimated_usd
+                )
+                """,
+                events,
             )
-            """,
-            events,
-        )
-        self._conn.commit()
+            self._conn.commit()
 
     def aggregate_usage_by_model(
         self,
@@ -875,40 +901,41 @@ class JuicerDB:
         pool_id: Optional[str] = None,
         provider: Optional[str] = None,
     ) -> list[dict]:
-        clauses = ["ts >= ?", "ts <= ?"]
-        params: list = [start_utc, end_utc]
-        if pool_id is not None:
-            clauses.append("pool_id = ?")
-            params.append(pool_id)
-        if provider is not None:
-            clauses.append("provider = ?")
-            params.append(provider)
-        where = " AND ".join(clauses)
-        rows = self._conn.execute(
-            f"""
-            SELECT
-                model,
-                SUM(fresh_input_tokens) AS fresh_input_tokens,
-                SUM(cached_input_tokens) AS cached_input_tokens,
-                SUM(cache_write_tokens) AS cache_write_tokens,
-                SUM(output_tokens) AS output_tokens,
-                SUM(reasoning_tokens) AS reasoning_tokens,
-                SUM(estimated_usd) AS estimated_usd
-            FROM token_usage_events
-            WHERE {where}
-            GROUP BY model
-            """,
-            params,
-        ).fetchall()
-        return [
-            {
-                "model": str(r["model"]),
-                "fresh_input_tokens": int(r["fresh_input_tokens"] or 0),
-                "cached_input_tokens": int(r["cached_input_tokens"] or 0),
-                "cache_write_tokens": int(r["cache_write_tokens"] or 0),
-                "output_tokens": int(r["output_tokens"] or 0),
-                "reasoning_tokens": int(r["reasoning_tokens"] or 0),
-                "estimated_usd": float(r["estimated_usd"] or 0.0),
-            }
-            for r in rows
-        ]
+        with self._lock:
+            clauses = ["ts >= ?", "ts <= ?"]
+            params: list = [start_utc, end_utc]
+            if pool_id is not None:
+                clauses.append("pool_id = ?")
+                params.append(pool_id)
+            if provider is not None:
+                clauses.append("provider = ?")
+                params.append(provider)
+            where = " AND ".join(clauses)
+            rows = self._conn.execute(
+                f"""
+                SELECT
+                    model,
+                    SUM(fresh_input_tokens) AS fresh_input_tokens,
+                    SUM(cached_input_tokens) AS cached_input_tokens,
+                    SUM(cache_write_tokens) AS cache_write_tokens,
+                    SUM(output_tokens) AS output_tokens,
+                    SUM(reasoning_tokens) AS reasoning_tokens,
+                    SUM(estimated_usd) AS estimated_usd
+                FROM token_usage_events
+                WHERE {where}
+                GROUP BY model
+                """,
+                params,
+            ).fetchall()
+            return [
+                {
+                    "model": str(r["model"]),
+                    "fresh_input_tokens": int(r["fresh_input_tokens"] or 0),
+                    "cached_input_tokens": int(r["cached_input_tokens"] or 0),
+                    "cache_write_tokens": int(r["cache_write_tokens"] or 0),
+                    "output_tokens": int(r["output_tokens"] or 0),
+                    "reasoning_tokens": int(r["reasoning_tokens"] or 0),
+                    "estimated_usd": float(r["estimated_usd"] or 0.0),
+                }
+                for r in rows
+            ]

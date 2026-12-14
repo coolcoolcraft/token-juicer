@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from token_juicer.rpc_utils import run_subprocess
-from token_juicer.ssh_remote import SSHHostConfig, build_ssh_cmd
+from token_juicer.ssh_remote import SSHHostConfig, build_ssh_cmd, resolve_ssh_host
 
 SIDECAR_ID = "token-juicer"
 HEARTBEAT_MAX_AGE = 20.0
@@ -213,7 +213,7 @@ def install_remote_sidecar(ssh_host: str) -> str:
 
 def remote_sidecar_alive(ssh_host: str, timeout: int = 6) -> bool:
     """Check if the remote SSH host's TokenJuicer sidecar heartbeat is fresh."""
-    host = SSHHostConfig(hostname=ssh_host, display_name=ssh_host)
+    host = resolve_ssh_host(ssh_host, provider="antigravity")
     py_cmd = (
         "import os, time; "
         "p=os.path.expanduser('~/.gemini/antigravity/sidecar_data/token-juicer/data/heartbeat'); "
@@ -232,20 +232,15 @@ def remote_sidecar_alive(ssh_host: str, timeout: int = 6) -> bool:
     return proc.returncode == 0 and proc.stdout.strip().endswith("1")
 
 
-def send_via_remote_sidecar(
+def _call_remote_sidecar(
     ssh_host: str,
-    conversation_id: str,
-    prompt: str,
-    model: Optional[str] = None,
+    payload: dict,
     timeout: float = 65.0,
 ) -> SidecarSendResult:
     """Submit a request JSON to the remote sidecar exchange dir over SSH and poll for result."""
-    host = SSHHostConfig(hostname=ssh_host, display_name=ssh_host)
+    host = resolve_ssh_host(ssh_host, provider="antigravity")
     req_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
-    payload = json.dumps(
-        {"conversation_id": conversation_id, "prompt": prompt, "model": model or ""},
-        ensure_ascii=False,
-    )
+    body = json.dumps(payload, ensure_ascii=False)
     remote_py = (
         "import json, os, sys, time\n"
         "base = os.path.expanduser('~/.gemini/antigravity/sidecar_data/token-juicer/data')\n"
@@ -273,7 +268,7 @@ def send_via_remote_sidecar(
     try:
         proc = run_subprocess(
             build_ssh_cmd(host, f"python3 -c {shlex.quote(remote_py)}"),
-            input=payload,
+            input=body,
             capture_output=True,
             text=True,
             timeout=int(timeout) + 10,
@@ -289,5 +284,43 @@ def send_via_remote_sidecar(
     except json.JSONDecodeError:
         return SidecarSendResult(ok=False, error="远程 sidecar 返回解析失败")
     if data.get("ok"):
-        return SidecarSendResult(ok=True, delivered=True)
+        return SidecarSendResult(
+            ok=True,
+            delivered=True,
+            metadata=data.get("metadata") if isinstance(data.get("metadata"), dict) else None,
+        )
     return SidecarSendResult(ok=False, error=str(data.get("error") or "远程 sidecar 投递失败"))
+
+
+def send_via_remote_sidecar(
+    ssh_host: str,
+    conversation_id: str,
+    prompt: str,
+    model: Optional[str] = None,
+    timeout: float = 65.0,
+) -> SidecarSendResult:
+    """Submit a send_message request to the remote sidecar exchange dir over SSH."""
+    return _call_remote_sidecar(
+        ssh_host,
+        {
+            "action": "send_message",
+            "conversation_id": conversation_id,
+            "prompt": prompt,
+            "model": model or "",
+        },
+        timeout=timeout,
+    )
+
+
+def get_metadata_via_remote_sidecar(
+    ssh_host: str,
+    conversation_id: str,
+    timeout: float = 15.0,
+) -> Optional[dict]:
+    """Fetch conversation metadata from the remote sidecar over SSH."""
+    res = _call_remote_sidecar(
+        ssh_host,
+        {"action": "get_metadata", "conversation_id": conversation_id},
+        timeout=timeout,
+    )
+    return res.metadata if res.ok else None
