@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 import tomllib
 from typing import TYPE_CHECKING, Any, Optional
@@ -292,33 +293,66 @@ class CodexProvider(ProviderPlugin):
         prompt: str,
         model: str,
         json_schema: Optional[dict] = None,
-        timeout: int = 30,
+        timeout: int = 60,
     ) -> Optional[str]:
         binary = find_codex_binary()
         if not binary or not model.strip():
             return None
-        cmd = [
-            binary,
-            "exec",
-            "--sandbox",
-            "read-only",
-            "--skip-git-repo-check",
-            "--json",
-            "-m",
-            model.strip(),
-            "-c",
-            'model_reasoning_effort="low"',
-            prompt,
-        ]
-        try:
+
+        def _run_once(tmp_dir: str, schema_file: Optional[Path], out_file: Path) -> Optional[str]:
+            cmd = [
+                binary,
+                "exec",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "--json",
+                "-m",
+                model.strip(),
+                "-c",
+                'model_reasoning_effort="low"',
+                "-o",
+                str(out_file),
+            ]
+            if schema_file is not None:
+                cmd.extend(["--output-schema", str(schema_file)])
+            cmd.append(prompt)
             proc = run_subprocess(
-                cmd, capture_output=True, text=True, timeout=timeout, check=False
+                cmd,
+                cwd=tmp_dir,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
             )
+            if proc.returncode != 0:
+                return None
+            if out_file.is_file():
+                try:
+                    last_msg = out_file.read_text(encoding="utf-8", errors="ignore").strip()
+                    if last_msg:
+                        return last_msg
+                except OSError:
+                    pass
+            return parse_codex_jsonl_output(proc.stdout)
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="tj-judge-") as tmp_dir:
+                out_file = Path(tmp_dir) / "last_message.txt"
+                schema_file: Optional[Path] = None
+                if isinstance(json_schema, dict) and json_schema:
+                    schema_file = Path(tmp_dir) / "schema.json"
+                    schema_file.write_text(
+                        json.dumps(json_schema, ensure_ascii=False), encoding="utf-8"
+                    )
+                res = _run_once(tmp_dir, schema_file, out_file)
+                if res is None and schema_file is not None:
+                    # Fallback for older codex binaries or models rejecting --output-schema
+                    out_file.unlink(missing_ok=True)
+                    res = _run_once(tmp_dir, None, out_file)
+                return res
         except (OSError, subprocess.TimeoutExpired):
             return None
-        if proc.returncode != 0:
-            return None
-        return parse_codex_jsonl_output(proc.stdout)
 
     def list_available_models(self) -> list[dict[str, str]]:
         binary = find_codex_binary()

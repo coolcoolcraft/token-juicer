@@ -278,10 +278,8 @@ static NSTextField *TJMakeLabel(NSString *text, CGFloat size, NSFontWeight weigh
     self.subtitleLabel.stringValue = quota.subtitle ?: @"";
 
     BOOL isLocalEst = [quota.source isEqualToString:@"local"];
-    self.sourcePill.hidden = isLocalEst;
-    if (!isLocalEst) {
-        self.sourcePill.stringValue = [NSString stringWithFormat:@" %@ ", [TJPoolCardView shortSourceLabel:quota.source]];
-    }
+    self.sourcePill.hidden = YES;
+    self.sourcePill.stringValue = @"";
 
     NSColor *stColor = [quota statusColor];
     self.statusPill.stringValue = [NSString stringWithFormat:@" %@ ", [quota statusLabel]];

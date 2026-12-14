@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 from typing import TYPE_CHECKING, Optional
 
@@ -286,7 +287,7 @@ class AntigravityProvider(ProviderPlugin):
         prompt: str,
         model: str,
         json_schema: Optional[dict] = None,
-        timeout: int = 30,
+        timeout: int = 60,
     ) -> Optional[str]:
         binary = find_agy_binary()
         model_id = model.strip()
@@ -322,25 +323,28 @@ class AntigravityProvider(ProviderPlugin):
             for sfx in ("-minimal", "-low", "-medium", "-high", "-max")
         )
         try:
-            proc = run_subprocess(
-                _build_cmd(include_effort=not has_effort_suffix),
-                capture_output=True,
-                text=True,
-                timeout=timeout + 5,
-                check=False,
-            )
-            if (
-                proc.returncode != 0
-                and not has_effort_suffix
-                and "conflicts with --effort" in (proc.stderr + proc.stdout).lower()
-            ):
+            with tempfile.TemporaryDirectory(prefix="tj-judge-") as tmp_dir:
                 proc = run_subprocess(
-                    _build_cmd(include_effort=False),
+                    _build_cmd(include_effort=not has_effort_suffix),
+                    cwd=tmp_dir,
                     capture_output=True,
                     text=True,
                     timeout=timeout + 5,
                     check=False,
                 )
+                if (
+                    proc.returncode != 0
+                    and not has_effort_suffix
+                    and "conflicts with --effort" in (proc.stderr + proc.stdout).lower()
+                ):
+                    proc = run_subprocess(
+                        _build_cmd(include_effort=False),
+                        cwd=tmp_dir,
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout + 5,
+                        check=False,
+                    )
         except (OSError, subprocess.TimeoutExpired):
             return None
         if proc.returncode != 0:

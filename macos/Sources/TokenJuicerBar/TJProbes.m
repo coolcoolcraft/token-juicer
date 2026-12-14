@@ -1188,7 +1188,7 @@ NSArray<TJWatchSummary *> *TJLoadActiveWatches(void) {
         return @[];
     }
     sqlite3 *db = NULL;
-    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
         if (db) sqlite3_close(db);
         return @[];
     }

@@ -2,6 +2,20 @@
 
 所有正式版本的更新说明均维护在此文件中。GitHub Actions 在发布新 tag 时会自动提取对应版本内容写入 GitHub Release。
 
+## v0.4.1
+
+### Fixes & Polish / 修复与体验打磨
+- **L2 Autonomous Judge Reliability & Isolation (自主托管 L2 裁判隔离与稳定性加固)**：
+  - Isolated both Codex and Antigravity `run_judge_prompt` executions into a clean empty temporary directory (`tempfile.TemporaryDirectory`) and explicitly constrained the judge prompt to evaluate only provided context, preventing judges from inspecting unrelated local repositories.
+  - Wired `codex exec --output-schema` + `-o` structured JSON output (with strict JSON Schema and legacy fallback), increased default judge timeout from 30s to 60s, added 1 automatic retry on transient failure, and stopped poisoning `last_judged_turn_hash` when a judge call fails so clicking Resume immediately re-evaluates.
+- **macOS Dashboard Launch, Single-Tab Focus & WAL Read Fix (macOS 菜单栏打开控制台与数据库读取修复)**：
+  - Replaced the fixed 1.2s wait with an up-to-12s HTTP readiness poll before opening `http://127.0.0.1:8765`, eliminating `ERR_CONNECTION_REFUSED` on cold start after upgrades.
+  - Added click debounce (`isOpeningWeb`), existing browser tab reuse & window unminimize/raise (Chrome / Safari / Arc / Edge / Brave / Vivaldi), and `NSAppleEventsUsageDescription` in `macos/Info.plist`.
+  - Fixed `TJLoadActiveWatches` opening WAL-mode `juicer.db` with `SQLITE_OPEN_READONLY` failing when `juicer web` is not running.
+- **Cleaner Quota Card Copy Across All Surfaces (三端额度卡片文案精简)**：
+  - Hid internal probe source pills (`RPC` / `Local` / `本地探针`) from macOS Menu Bar, Windows Tray, and Web Console cards.
+  - Replaced `未开窗` / `Idle` with clearer `满额` / `未使用` (`Full` / `Unused`) labels.
+
 ## v0.4.0
 
 ### Highlights / 新增与优化

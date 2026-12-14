@@ -57,7 +57,7 @@ class ProviderPlugin(ABC):
         prompt: str,
         model: str,
         json_schema: Optional[dict] = None,
-        timeout: int = 30,
+        timeout: int = 60,
     ) -> Optional[str]:
         """Run a lightweight, read-only, single-turn supervisor judgement prompt."""
         return None

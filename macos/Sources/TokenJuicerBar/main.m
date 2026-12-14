@@ -12,6 +12,7 @@
 @property (nonatomic, strong) NSArray<TJWatchSummary *> *watches;
 @property (nonatomic, assign) BOOL isRefreshing;
 @property (nonatomic, assign) BOOL isCheckingWatches;
+@property (nonatomic, assign) BOOL isOpeningWeb;
 @property (nonatomic, strong, nullable) NSDate *lastUpdated;
 @property (nonatomic, copy, nullable) NSString *actionMessage;
 @property (nonatomic, assign) TJDisplayMode displayMode;
@@ -412,7 +413,127 @@
     [self showActionMessage:TJLoc(@"msg.launch_on") autoDismiss:YES];
 }
 
+static BOOL TJFocusExistingDashboardTab(NSURL *dashURL,
+                                        NSString * _Nullable * _Nullable outBundleId,
+                                        NSURL * _Nullable * _Nullable outAppURL) {
+    NSURL *appURL = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenURL:dashURL];
+    if (!appURL) return NO;
+    NSBundle *appBundle = [NSBundle bundleWithURL:appURL];
+    NSString *bid = appBundle.bundleIdentifier;
+    if (bid.length == 0) return NO;
+    if ([NSRunningApplication runningApplicationsWithBundleIdentifier:bid].count == 0) {
+        return NO;
+    }
+
+    NSString *script = nil;
+    if ([bid isEqualToString:@"com.apple.Safari"]) {
+        script =
+            @"tell application \"Safari\"\n"
+            @"  repeat with w in windows\n"
+            @"    repeat with t in tabs of w\n"
+            @"      set u to URL of t\n"
+            @"      if u starts with \"http://127.0.0.1:8765\" or u starts with \"http://localhost:8765\" then\n"
+            @"        set current tab of w to t\n"
+            @"        try\n"
+            @"          set miniaturized of w to false\n"
+            @"        end try\n"
+            @"        set index of w to 1\n"
+            @"        activate\n"
+            @"        return \"FOUND\"\n"
+            @"      end if\n"
+            @"    end repeat\n"
+            @"  end repeat\n"
+            @"end tell\n"
+            @"return \"NOT_FOUND\"";
+    } else if ([bid isEqualToString:@"company.thebrowser.Browser"]) {
+        script =
+            @"tell application \"Arc\"\n"
+            @"  repeat with w in windows\n"
+            @"    repeat with t in tabs of w\n"
+            @"      set u to URL of t\n"
+            @"      if u starts with \"http://127.0.0.1:8765\" or u starts with \"http://localhost:8765\" then\n"
+            @"        tell t to select\n"
+            @"        try\n"
+            @"          set minimized of w to false\n"
+            @"        end try\n"
+            @"        set index of w to 1\n"
+            @"        activate\n"
+            @"        return \"FOUND\"\n"
+            @"      end if\n"
+            @"    end repeat\n"
+            @"  end repeat\n"
+            @"end tell\n"
+            @"return \"NOT_FOUND\"";
+    } else {
+        NSDictionary<NSString *, NSString *> *chromiumApps = @{
+            @"com.google.Chrome": @"Google Chrome",
+            @"com.google.Chrome.canary": @"Google Chrome Canary",
+            @"com.microsoft.edgemac": @"Microsoft Edge",
+            @"com.brave.Browser": @"Brave Browser",
+            @"com.vivaldi.Vivaldi": @"Vivaldi",
+            @"org.chromium.Chromium": @"Chromium",
+        };
+        NSString *appName = chromiumApps[bid];
+        if (appName.length > 0) {
+            script = [NSString stringWithFormat:
+                @"tell application \"%@\"\n"
+                @"  repeat with w in windows\n"
+                @"    set i to 1\n"
+                @"    repeat with t in tabs of w\n"
+                @"      set u to URL of t\n"
+                @"      if u starts with \"http://127.0.0.1:8765\" or u starts with \"http://localhost:8765\" then\n"
+                @"        set active tab index of w to i\n"
+                @"        try\n"
+                @"          set minimized of w to false\n"
+                @"        end try\n"
+                @"        set index of w to 1\n"
+                @"        activate\n"
+                @"        return \"FOUND\"\n"
+                @"      end if\n"
+                @"      set i to i + 1\n"
+                @"    end repeat\n"
+                @"  end repeat\n"
+                @"end tell\n"
+                @"return \"NOT_FOUND\"", appName];
+        }
+    }
+    if (script.length == 0) return NO;
+
+    NSTask *osa = [[NSTask alloc] init];
+    osa.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+    osa.arguments = @[@"-e", script];
+    NSPipe *outPipe = [NSPipe pipe];
+    osa.standardOutput = outPipe;
+    osa.standardError = [NSFileHandle fileHandleWithNullDevice];
+    @try {
+        if (![osa launchAndReturnError:nil]) return NO;
+    } @catch (NSException *ignored) {
+        return NO;
+    }
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    osa.terminationHandler = ^(NSTask *task) {
+        dispatch_semaphore_signal(done);
+    };
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC))) != 0) {
+        @try { [osa terminate]; } @catch (NSException *ignored) {}
+        return NO;
+    }
+    if (osa.terminationStatus != 0) return NO;
+    NSData *data = [outPipe.fileHandleForReading readDataToEndOfFile];
+    NSString *out = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    BOOL found = [[out stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] isEqualToString:@"FOUND"];
+    if (found) {
+        if (outBundleId) *outBundleId = bid;
+        if (outAppURL) *outAppURL = appURL;
+    }
+    return found;
+}
+
 - (void)popoverDidRequestOpenWeb {
+    if (self.isOpeningWeb) {
+        return;
+    }
+    self.isOpeningWeb = YES;
     NSURL *dashURL = [NSURL URLWithString:@"http://127.0.0.1:8765"];
     NSURL *probeURL = [NSURL URLWithString:@"http://127.0.0.1:8765/api/watches"];
     self.actionMessage = TJLoc(@"msg.opening_web");
@@ -439,11 +560,46 @@
             web.standardOutput = [NSFileHandle fileHandleWithNullDevice];
             web.standardError = [NSFileHandle fileHandleWithNullDevice];
             @try { [web launchAndReturnError:nil]; } @catch (NSException *ignored) {}
-            [NSThread sleepForTimeInterval:1.2];
+
+            // Poll up to 12s until bundled PyInstaller `juicer web` finishes unpacking & binds :8765
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:12.0];
+            while (!reachable && [deadline timeIntervalSinceNow] > 0) {
+                [NSThread sleepForTimeInterval:0.4];
+                dispatch_semaphore_t psem = dispatch_semaphore_create(0);
+                [[NSURLSession.sharedSession dataTaskWithURL:probeURL completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+                    if ([r isKindOfClass:[NSHTTPURLResponse class]] && ((NSHTTPURLResponse *)r).statusCode == 200) {
+                        reachable = YES;
+                    }
+                    dispatch_semaphore_signal(psem);
+                }] resume];
+                dispatch_semaphore_wait(psem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)));
+            }
         }
 
+        NSString *browserBid = nil;
+        NSURL *browserAppURL = nil;
+        BOOL focusedExisting = TJFocusExistingDashboardTab(dashURL, &browserBid, &browserAppURL);
         dispatch_async(dispatch_get_main_queue(), ^{
-            [[NSWorkspace sharedWorkspace] openURL:dashURL];
+            self.isOpeningWeb = NO;
+            if (self.popover.isShown) {
+                [self.popover performClose:nil];
+            }
+            if (focusedExisting) {
+                if (browserBid.length > 0) {
+                    NSRunningApplication *app = [NSRunningApplication runningApplicationsWithBundleIdentifier:browserBid].firstObject;
+                    if (app) {
+                        [app unhide];
+                        [app activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
+                    }
+                }
+                if (browserAppURL) {
+                    NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+                    cfg.activates = YES;
+                    [[NSWorkspace sharedWorkspace] openApplicationAtURL:browserAppURL configuration:cfg completionHandler:nil];
+                }
+            } else {
+                [[NSWorkspace sharedWorkspace] openURL:dashURL];
+            }
             [self showActionMessage:TJLoc(@"msg.opened_web") autoDismiss:YES];
         });
     });
@@ -625,7 +781,7 @@
     }
     [self showActionMessage:TJLoc(@"msg.checking_update") autoDismiss:NO];
     NSString *bundleVer = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
-    NSString *fallbackVer = (bundleVer.length > 0) ? bundleVer : @"0.4.0";
+    NSString *fallbackVer = (bundleVer.length > 0) ? bundleVer : @"0.4.1";
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSPipe *p = [NSPipe pipe];

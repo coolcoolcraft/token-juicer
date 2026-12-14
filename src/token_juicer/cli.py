@@ -115,7 +115,7 @@ def serve_web_server(
 
 def _fmt_seconds(sec: Optional[int]) -> str:
     if sec is None:
-        return "未开窗"
+        return "未使用"
     h, rem = divmod(sec, 3600)
     m = rem // 60
     return f"{h}h {m:02d}m"

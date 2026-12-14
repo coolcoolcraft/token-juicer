@@ -210,13 +210,8 @@ class _PoolCard:
             if not self.undetected_lbl.winfo_ismapped():
                 self.undetected_lbl.pack(fill="x", pady=(6, 0))
         else:
-            src_key = _SOURCE_LABEL_KEYS.get(raw_src)
-            src_text = t(src_key, lang) if src_key else raw_src
-            self.source_pill.configure_pill(src_text, _PILL_NEUTRAL_BG, _FG_SECONDARY)
-            if not self.source_pill.canvas.winfo_ismapped():
-                self.source_pill.canvas.pack(
-                    side="left", padx=(0, 5), before=self.status_pill.canvas
-                )
+            if self.source_pill.canvas.winfo_ismapped():
+                self.source_pill.canvas.pack_forget()
 
             st_level = str(data.get("status_level") or "ok")
             if st_level == "stop":

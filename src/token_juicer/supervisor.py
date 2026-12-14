@@ -36,6 +36,7 @@ GOAL_SCHEMA: dict = {
         },
     },
     "required": ["goal_summary", "items"],
+    "additionalProperties": False,
 }
 
 JUDGE_SCHEMA: dict = {
@@ -49,7 +50,16 @@ JUDGE_SCHEMA: dict = {
         "new_user_goals": {"type": "array", "items": {"type": "string"}},
         "next_prompt": {"type": "string"},
     },
-    "required": ["decision", "confidence", "reason", "next_prompt"],
+    "required": [
+        "decision",
+        "confidence",
+        "reason",
+        "completed_items",
+        "remaining_items",
+        "new_user_goals",
+        "next_prompt",
+    ],
+    "additionalProperties": False,
 }
 
 
@@ -426,7 +436,7 @@ def evaluate_watch_step(
         else (watch.goal_text or watch.session_title)
     )
     judge_prompt = (
-        "你是严格的任务监工裁判。请对照【托管目标】，判断该 AI 会话最近一轮停下来后应该怎么处理。\n"
+        "你是严格的任务监工裁判。请仅根据下方提供的【托管目标】、【工作区 git diff 摘要】和【会话最近对话】进行判断，严禁调用任何本地文件、git 或终端命令去检查当前目录（目标会话可能位于其他目录或远程 SSH 主机）。\n"
         "决策规则（宁可保守，绝不画蛇添足）：\n"
         "- DONE：当前【托管目标】已全部完成（若助手只是礼貌性问要不要做目标之外的顺便优化/文档，也算 DONE）。\n"
         "- CONTINUE：目标中仍有明确未完成项，助手只是做完一部分就总结停下。\n"
@@ -447,10 +457,19 @@ def evaluate_watch_step(
     raw = judge_fn(judge_prompt, judge_model, JUDGE_SCHEMA)
     parsed = _parse_json_object(raw)
     if not parsed:
+        # Retry once on transient timeout / malformed output
+        raw = judge_fn(judge_prompt, judge_model, JUDGE_SCHEMA)
+        parsed = _parse_json_object(raw)
+    if not parsed:
+        fail_reason = (
+            "L2 裁判调用超时或无响应，已保守暂停（点恢复可重试）"
+            if raw is None
+            else "L2 裁判输出无法解析为 JSON，已保守暂停等待人工确认"
+        )
         return SupervisorAction(
             kind="needs_attention",
-            reason="L2 裁判输出无法解析为 JSON，已保守暂停等待人工确认",
-            turn_hash_seen=snapshot.last_turn_hash,
+            reason=fail_reason,
+            turn_hash_seen=None,
         )
 
     decision = str(parsed.get("decision") or "WAIT_HUMAN").upper().strip()

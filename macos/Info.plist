@@ -26,6 +26,8 @@
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>TokenJuicer 需要控制浏览器以切换并置顶已打开的本地控制台标签页，避免重复打开多个网页。</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

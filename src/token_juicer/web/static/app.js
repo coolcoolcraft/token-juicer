@@ -456,7 +456,6 @@ function renderPoolCards() {
             <div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap">
               <span class="badge ${resumeBadge.cls}">${esc(resumeBadge.label)}</span>
               <span class="badge ${p.driver_available ? 'ok' : 'warn'}" title="${esc(p.driver_status)}">${esc(p.driver_available ? t("pool.driver_ready") : t("pool.driver_not_ready"))}</span>
-              <span class="badge probe" title="${esc(t("pool.live_tip"))}">${esc(srcLabel)}</span>
               ${p.clamped_by_weekly ? `<span class="badge stop">${esc(t("pool.weekly_clamped"))}</span>` : ''}
             </div>
           </div>
