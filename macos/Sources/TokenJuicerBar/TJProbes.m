@@ -5,6 +5,19 @@
 NSDictionary<NSString *, NSString *> *TJEnrichedEnvironment(void) {
     NSMutableDictionary<NSString *, NSString *> *env =
         [NSMutableDictionary dictionaryWithDictionary:NSProcessInfo.processInfo.environment];
+    // Strip stale PyInstaller _MEI / Python env vars (e.g. inherited after self-update)
+    // so bundled `Contents/Helpers/juicer` always unpacks cleanly.
+    for (NSString *key in [env.allKeys copy]) {
+        if ([key hasPrefix:@"_PYI_"] ||
+            [key hasPrefix:@"_MEIPASS"] ||
+            [key isEqualToString:@"PYTHONHOME"] ||
+            [key isEqualToString:@"PYTHONPATH"] ||
+            [key isEqualToString:@"DYLD_LIBRARY_PATH"] ||
+            [key isEqualToString:@"DYLD_FALLBACK_LIBRARY_PATH"]) {
+            [env removeObjectForKey:key];
+        }
+    }
+    env[@"PYINSTALLER_RESET_ENVIRONMENT"] = @"1";
     NSString *home = NSHomeDirectory();
     NSString *current = env[@"PATH"] ?: @"/usr/bin:/bin:/usr/sbin:/sbin";
     NSArray<NSString *> *extraDirs = @[

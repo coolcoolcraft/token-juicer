@@ -449,12 +449,30 @@ if [ -x "$APP_DEST/Contents/Helpers/juicer" ]; then
   mkdir -p {shlex.quote(str(bin_link.parent))}
   ln -sf "$APP_DEST/Contents/Helpers/juicer" {shlex.quote(str(bin_link))}
 fi
+# Clear PyInstaller bootloader env vars inherited from the exiting updater process
+# so the restarted app's bundled `juicer` unpacks a fresh _MEI dir instead of failing.
+unset _MEIPASS2 _PYI_APPLICATION_HOME_DIR _PYI_ARCHIVE_FILE _PYI_PARENT_PROCESS_LEVEL _PYI_SPLASH_IPC PYTHONHOME PYTHONPATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+export PYINSTALLER_RESET_ENVIRONMENT=1
 open "$APP_DEST" >/dev/null 2>&1 || true
 log "macOS self-update completed successfully"
 rm -rf "$TMP_DIR" >/dev/null 2>&1 || true
 """
     script_path.write_text(script, encoding="utf-8")
     script_path.chmod(0o700)
+    clean_env = os.environ.copy()
+    for pyi_var in (
+        "_MEIPASS2",
+        "_PYI_APPLICATION_HOME_DIR",
+        "_PYI_ARCHIVE_FILE",
+        "_PYI_PARENT_PROCESS_LEVEL",
+        "_PYI_SPLASH_IPC",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+    ):
+        clean_env.pop(pyi_var, None)
+    clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     with update_log.open("a", encoding="utf-8", errors="replace") as log_fh:
         log_fh.write(f"\n--- spawning {script_path} ---\n")
         log_fh.flush()
@@ -463,6 +481,7 @@ rm -rf "$TMP_DIR" >/dev/null 2>&1 || true
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
             stderr=subprocess.STDOUT,
+            env=clean_env,
             start_new_session=True,
         )
     return update_log

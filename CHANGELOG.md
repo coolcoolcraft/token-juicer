@@ -2,6 +2,13 @@
 
 所有正式版本的更新说明均维护在此文件中。GitHub Actions 在发布新 tag 时会自动提取对应版本内容写入 GitHub Release。
 
+## v0.4.2
+
+### Fixes / 热修
+- **macOS Self-Update PyInstaller `_MEI` Environment Cleanup (修复 macOS 自动更新重启后内置 `juicer` 加载 Python 动态库失败)**：
+  - Cleared inherited PyInstaller bootloader variables (`_MEIPASS2`, `_PYI_*`, `PYTHONHOME`, `PYTHONPATH`, `DYLD_*`) and set `PYINSTALLER_RESET_ENVIRONMENT=1` in macOS `apply_update.sh` and `subprocess.Popen` before relaunching `TokenJuicer.app`.
+  - Added defensive stripping of stale `_PYI_*` / `_MEIPASS*` / `DYLD_*` variables inside `TJEnrichedEnvironment()` (`TJProbes.m`) so upgrading from older versions (`<= v0.4.1`) works immediately on first relaunch without breaking Check Updates or opening the Web Console.
+
 ## v0.4.1
 
 ### Fixes & Polish / 修复与体验打磨

@@ -781,7 +781,7 @@ static BOOL TJFocusExistingDashboardTab(NSURL *dashURL,
     }
     [self showActionMessage:TJLoc(@"msg.checking_update") autoDismiss:NO];
     NSString *bundleVer = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
-    NSString *fallbackVer = (bundleVer.length > 0) ? bundleVer : @"0.4.1";
+    NSString *fallbackVer = (bundleVer.length > 0) ? bundleVer : @"0.4.2";
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSPipe *p = [NSPipe pipe];
